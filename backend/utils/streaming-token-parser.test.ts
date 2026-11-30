@@ -161,5 +161,87 @@ describe('Streaming Token Parser', () => {
       expect(result?.completionTokens).toBe(25);
       expect(result?.totalTokens).toBe(35);
     });
+
+    it('should extract flex-cli server timings and prefix_cached_tokens from usage', () => {
+      const chunks = [
+        Buffer.from(
+          'data: {"id":"chatcmpl-29","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":62723,"prefix_cached_tokens":60052,"completion_tokens":30,"total_tokens":62753,"prefill_tok_per_sec":1115.8,"decode_tok_per_sec":114.8,"mtp_drafts":25,"mtp_accepts":25,"mtp_acceptance_rate":1.0}}\n\n',
+        ),
+        Buffer.from('data: [DONE]\n\n'),
+      ];
+
+      const result = extractTokensFromStream(chunks);
+
+      expect(result).not.toBeNull();
+      expect(result?.promptTokens).toBe(62723);
+      expect(result?.completionTokens).toBe(30);
+      expect(result?.totalTokens).toBe(62753);
+      expect(result?.cacheReadInputTokens).toBe(60052);
+      expect(result?.serverTimings?.decodeTps).toBe(114.8);
+      expect(result?.serverTimings?.prefillTps).toBe(1115.8);
+    });
+
+    it('should extract llama.cpp timings object from SSE chunk', () => {
+      const chunks = [
+        Buffer.from(
+          'data: {"id":"chat-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165},"timings":{"prompt_n":120,"prompt_ms":240.5,"prompt_per_second":498.96,"predicted_n":45,"predicted_ms":900.2,"predicted_per_second":49.99,"cache_n":64}}\n\n',
+        ),
+      ];
+
+      const result = extractTokensFromStream(chunks);
+
+      expect(result).not.toBeNull();
+      expect(result?.promptTokens).toBe(120);
+      expect(result?.completionTokens).toBe(45);
+      expect(result?.cacheReadInputTokens).toBe(64);
+      expect(result?.serverTimings?.prefillDurationMs).toBe(240.5);
+      expect(result?.serverTimings?.decodeDurationMs).toBe(900.2);
+      expect(result?.serverTimings?.decodeTps).toBe(49.99);
+      expect(result?.serverTimings?.prefillTps).toBe(498.96);
+    });
+
+    it('should handle nested prompt_tokens_details in OpenAI/vLLM usage objects', () => {
+      const chunks = [
+        Buffer.from(
+          'data: {"id":"chat-1","choices":[],"usage":{"prompt_tokens":500,"completion_tokens":40,"total_tokens":540,"prompt_tokens_details":{"cached_tokens":320},"completion_tokens_details":{"reasoning_tokens":15}}}\n\n',
+        ),
+      ];
+
+      const result = extractTokensFromStream(chunks);
+
+      expect(result).not.toBeNull();
+      expect(result?.promptTokens).toBe(500);
+      expect(result?.completionTokens).toBe(40);
+      expect(result?.totalTokens).toBe(540);
+      expect(result?.cacheReadInputTokens).toBe(320);
+    });
+
+    it('should extract usage and timings from non-streaming JSON responses', () => {
+      const chunks = [
+        Buffer.from(
+          JSON.stringify({
+            id: 'chatcmpl-nonstream',
+            object: 'chat.completion',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Hi' }, finish_reason: 'stop' }],
+            usage: {
+              prompt_tokens: 80,
+              completion_tokens: 20,
+              total_tokens: 100,
+              decode_tok_per_sec: 95.5,
+              prefill_tok_per_sec: 800.0,
+            },
+          }),
+        ),
+      ];
+
+      const result = extractTokensFromStream(chunks);
+
+      expect(result).not.toBeNull();
+      expect(result?.promptTokens).toBe(80);
+      expect(result?.completionTokens).toBe(20);
+      expect(result?.totalTokens).toBe(100);
+      expect(result?.serverTimings?.decodeTps).toBe(95.5);
+      expect(result?.serverTimings?.prefillTps).toBe(800.0);
+    });
   });
 });

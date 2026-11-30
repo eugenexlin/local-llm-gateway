@@ -588,6 +588,9 @@ interface _AggregatedMetricsResult {
   requestCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;
+  timedTotalTokens: number;
+  timedInputTokens: number;
+  timedOutputTokens: number;
   cacheCreationTokens: number;
   cacheReadTokens: number;
   totalDurationMs: number;
@@ -606,11 +609,14 @@ function _buildAggregatedMetrics(
       COUNT(*) as request_count,
       SUM(prompt_tokens) as total_input_tokens,
       SUM(completion_tokens) as total_output_tokens,
+      SUM(CASE WHEN duration_ms > 0 THEN prompt_tokens + completion_tokens ELSE 0 END) as timed_total_tokens,
+      SUM(CASE WHEN ttft_ms > 0 THEN prompt_tokens ELSE 0 END) as timed_input_tokens,
+      SUM(CASE WHEN stream_duration_ms > 0 THEN completion_tokens ELSE 0 END) as timed_output_tokens,
       SUM(cache_creation_input_tokens) as cache_creation_tokens,
       SUM(cache_read_input_tokens) as cache_read_tokens,
-      SUM(duration_ms) as total_duration_ms,
-      SUM(ttft_ms) as total_ttft_ms,
-      SUM(stream_duration_ms) as total_stream_duration_ms
+      SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) as total_duration_ms,
+      SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END) as total_ttft_ms,
+      SUM(CASE WHEN stream_duration_ms > 0 THEN stream_duration_ms ELSE 0 END) as total_stream_duration_ms
     FROM usage_logs
   `;
 
@@ -664,6 +670,9 @@ function _buildAggregatedMetrics(
       requestCount: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
+      timedTotalTokens: 0,
+      timedInputTokens: 0,
+      timedOutputTokens: 0,
       cacheCreationTokens: 0,
       cacheReadTokens: 0,
       totalDurationMs: 0,
@@ -678,6 +687,9 @@ function _buildAggregatedMetrics(
     requestCount: Number(data.request_count || 0),
     totalInputTokens: Number(data.total_input_tokens || 0),
     totalOutputTokens: Number(data.total_output_tokens || 0),
+    timedTotalTokens: Number(data.timed_total_tokens || 0),
+    timedInputTokens: Number(data.timed_input_tokens || 0),
+    timedOutputTokens: Number(data.timed_output_tokens || 0),
     cacheCreationTokens: Number(data.cache_creation_tokens || 0),
     cacheReadTokens: Number(data.cache_read_tokens || 0),
     totalDurationMs: Number(data.total_duration_ms || 0),
@@ -690,20 +702,32 @@ function _buildMetricsFromResult(
   result: _AggregatedMetricsResult,
   extraFields: Record<string, number> = {},
 ): LifetimeMetrics {
-  const { requestCount, totalInputTokens, totalOutputTokens, totalDurationMs, cacheCreationTokens, cacheReadTokens, totalTtftMs, totalStreamDurationMs } = result;
+  const {
+    requestCount,
+    totalInputTokens,
+    totalOutputTokens,
+    timedTotalTokens,
+    timedInputTokens,
+    timedOutputTokens,
+    totalDurationMs,
+    cacheCreationTokens,
+    cacheReadTokens,
+    totalTtftMs,
+    totalStreamDurationMs,
+  } = result;
   const totalTokens = totalInputTokens + totalOutputTokens;
 
   let tokensPerSec = 0;
   let inputTokensPerSec = 0;
   let outputTokensPerSec = 0;
   if (totalDurationMs > 0) {
-    tokensPerSec = totalTokens * 1000 / totalDurationMs;
+    tokensPerSec = timedTotalTokens * 1000 / totalDurationMs;
   }
   if (totalTtftMs > 0) {
-    inputTokensPerSec = totalInputTokens * 1000 / totalTtftMs;
+    inputTokensPerSec = timedInputTokens * 1000 / totalTtftMs;
   }
   if (totalStreamDurationMs > 0) {
-    outputTokensPerSec = totalOutputTokens * 1000 / totalStreamDurationMs;
+    outputTokensPerSec = timedOutputTokens * 1000 / totalStreamDurationMs;
   }
 
   return {
@@ -790,11 +814,11 @@ export function getProgressiveDataWithInterpolation(
         case 'requests':
           return 'COUNT(*)';
         case 'tokens_per_sec':
-          return `CASE WHEN COUNT(*) = 0 THEN NULL ELSE COALESCE(CASE WHEN SUM(duration_ms) > 0 THEN ROUND(SUM(prompt_tokens + completion_tokens) * 1000.0 / SUM(duration_ms), 2) ELSE NULL END, 0) END`;
+          return `CASE WHEN COUNT(*) = 0 THEN NULL ELSE COALESCE(CASE WHEN SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) > 0 THEN ROUND(SUM(CASE WHEN duration_ms > 0 THEN prompt_tokens + completion_tokens ELSE 0 END) * 1000.0 / SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 2) ELSE NULL END, 0) END`;
         case 'input_tokens_per_sec':
-          return `CASE WHEN COUNT(*) = 0 THEN NULL WHEN SUM(ttft_ms) > 0 THEN ROUND(SUM(prompt_tokens) * 1000.0 / SUM(ttft_ms), 2) ELSE 0 END`;
+          return `CASE WHEN COUNT(*) = 0 THEN NULL WHEN SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END) > 0 THEN ROUND(SUM(CASE WHEN ttft_ms > 0 THEN prompt_tokens ELSE 0 END) * 1000.0 / SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END), 2) ELSE 0 END`;
         case 'output_tokens_per_sec':
-          return `CASE WHEN COUNT(*) = 0 THEN NULL WHEN SUM(stream_duration_ms) > 0 THEN ROUND(SUM(completion_tokens) * 1000.0 / SUM(stream_duration_ms), 2) ELSE 0 END`;
+          return `CASE WHEN COUNT(*) = 0 THEN NULL WHEN SUM(CASE WHEN stream_duration_ms > 0 THEN stream_duration_ms ELSE 0 END) > 0 THEN ROUND(SUM(CASE WHEN stream_duration_ms > 0 THEN completion_tokens ELSE 0 END) * 1000.0 / SUM(CASE WHEN stream_duration_ms > 0 THEN stream_duration_ms ELSE 0 END), 2) ELSE 0 END`;
         case 'ttft_ms':
           return 'COALESCE(SUM(ttft_ms), 0)';
         case 'stream_duration_ms':
