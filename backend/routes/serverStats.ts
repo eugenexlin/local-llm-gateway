@@ -76,8 +76,9 @@ router.get("/config", (req: Request, res: Response) => {
 
 router.post("/abort-all", requireAuth, (req: Request, res: Response) => {
   const count = activeRequests.size;
-  for (const [, { request }] of activeRequests) {
+  for (const [, { request, response }] of activeRequests) {
     try {
+      response?.destroy();
       request.destroy();
     } catch (err) {
       console.error("Error destroying request:", err);
