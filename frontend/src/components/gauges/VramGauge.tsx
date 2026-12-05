@@ -14,7 +14,7 @@ const VramGauge: React.FC<VramGaugeProps> = ({ value, total }) => {
   const percent = (usedValue / usedTotal) * 100;
 
   const color = getGaugeColor(isActive ? percent : null);
-  const displayValue = `${usedValue} / ${usedTotal} GB`;
+  const displayValue = `${usedValue.toFixed(1)} / ${usedTotal.toFixed(1)} GB`;
   const displayPercent = `${percent.toFixed(0)}%`;
 
   return (

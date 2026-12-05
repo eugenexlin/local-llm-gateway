@@ -184,7 +184,7 @@ async function getGpuInfo(): Promise<GpuInfo> {
         fanSpeed: null,
         power: null,
         memUsed: null,
-        memTotal: source.vram ? Math.round(source.vram / (1024 * 1024 * 1024)) : null,
+        memTotal: source.vram ? source.vram / (1024 * 1024 * 1024) : null,
         utilization: null,
       };
       await enrichGpuWindows({ model: source.name, vendorId: source.vendorId }, gpu);
@@ -202,7 +202,7 @@ async function getGpuInfo(): Promise<GpuInfo> {
         fanSpeed: null,
         power: null,
         memUsed: null,
-        memTotal: source.vram ? Math.round(source.vram / (1024 * 1024 * 1024)) : null,
+        memTotal: source.vram ? source.vram / (1024 * 1024 * 1024) : null,
         utilization: null,
       };
 
@@ -288,8 +288,8 @@ function enrichGpuWithSysfs(gpu: GpuDetail): void {
             const memTotalBytes = parseInt(fs.readFileSync(memTotalPath, 'utf8').trim(), 10);
             const memUsedBytes = parseInt(fs.readFileSync(memUsedPath, 'utf8').trim(), 10);
             if (!isNaN(memTotalBytes) && !isNaN(memUsedBytes)) {
-              gpu.memTotal = Math.round(memTotalBytes / (1024 * 1024 * 1024));
-              gpu.memUsed = Math.round(memUsedBytes / (1024 * 1024 * 1024));
+              gpu.memTotal = memTotalBytes / (1024 * 1024 * 1024);
+              gpu.memUsed = memUsedBytes / (1024 * 1024 * 1024);
             }
           }
         } catch { /* skip */ }
@@ -420,12 +420,12 @@ async function enrichGpusWithAmdSmiJson(gpus: GpuDetail[], amdIndices: number[])
       const usedVram = mem.used_vram;
       if (usedVram && typeof usedVram === 'object' && 'value' in usedVram) {
         const mb = usedVram.value;
-        if (typeof mb === 'number' && mb > 0) gpu.memUsed = Math.round(mb / 1024);
+        if (typeof mb === 'number' && mb > 0) gpu.memUsed = mb / 1024;
       }
       const totalVram = mem.total_vram;
       if (totalVram && typeof totalVram === 'object' && 'value' in totalVram) {
         const mb = totalVram.value;
-        if (typeof mb === 'number' && mb > 0) gpu.memTotal = Math.round(mb / 1024);
+        if (typeof mb === 'number' && mb > 0) gpu.memTotal = mb / 1024;
       }
 
       // Utilization: gfx_activity (percentage, nested { value, unit })
@@ -533,12 +533,12 @@ async function enrichGpusWithRocmSmiText(gpus: GpuDetail[], amdIndices: number[]
       }
       case 'memUsedMiB': {
         const mb = parseFloat(m.value);
-        if (!isNaN(mb) && mb > 0) gpu.memUsed = Math.round(mb / 1024);
+        if (!isNaN(mb) && mb > 0) gpu.memUsed = mb / 1024;
         break;
       }
       case 'memTotalMiB': {
         const mb = parseFloat(m.value);
-        if (!isNaN(mb) && mb > 0) gpu.memTotal = Math.round(mb / 1024);
+        if (!isNaN(mb) && mb > 0) gpu.memTotal = mb / 1024;
         break;
       }
       case 'power': {
