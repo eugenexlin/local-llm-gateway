@@ -13,6 +13,7 @@ import { ServerProvider } from "./context/ServerContext";
 import Dashboard from "./pages/Dashboard";
 import APIKeys from "./pages/APIKeys";
 import ServerStats from "./pages/ServerStats";
+import FlexTelemetry from "./pages/FlexTelemetry";
 import Models from "./pages/Models";
 import ChatPage from "./pages/ChatPage";
 import Login from "./pages/Login";
@@ -129,6 +130,7 @@ function AppContent() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/api-keys" element={<APIKeys />} />
           <Route path="/server-stats" element={<ServerStats />} />
+          <Route path="/flex-telemetry" element={<FlexTelemetry />} />
           <Route path="/models" element={<Models />} />
           <Route path="/chat" element={<ChatPage />} />
         </Route>

@@ -1,0 +1,171 @@
+export interface FlexGpuTelemetry {
+  index: number;
+  name: string;
+  arch: string;
+  total_mb: number;
+  used_mb: number;
+  true_free_mb: number;
+  usage_percent: number;
+}
+
+export interface FlexActiveModel {
+  id: string;
+  architecture: string;
+  total_layers: number;
+  vram_layers: number;
+  ram_layers: number;
+  vram_weights_mb: number;
+  kv_cache_vram_mb: number;
+  max_seq_len: number;
+  cached_context_tokens: number;
+  kv_cache_dtype: string;
+  sliding_window: number;
+  continuous_batching: boolean;
+  batch_slot_kv_cap: number;
+  mtp_supported: boolean;
+  mtp_enabled: boolean;
+}
+
+export interface FlexBatching {
+  enabled: boolean;
+  active_slots: number;
+  occupied_vram_slots: number;
+  max_slots: number;
+  slot_kv_capacity_tokens: number;
+  total_vram_cached_tokens: number;
+}
+
+export interface FlexHotExpertCache {
+  active: boolean;
+  session_hit_rate_percent: number;
+  last_turn_hit_rate_percent: number;
+  vram_experts: number;
+  total_experts: number;
+  total_swaps: number;
+}
+
+export interface FlexStorageTiers {
+  tier1_vram: {
+    device_count: number;
+    device: string;
+    total_mb: number;
+    used_mb: number;
+    weights_mb: number;
+    kv_cache_mb: number;
+    wddm_os_mb: number;
+    true_free_mb: number;
+    usage_percent: number;
+    gpus: FlexGpuTelemetry[];
+  };
+  tier2_host_ram: {
+    total_mb: number;
+    used_mb: number;
+    weights_mb: number;
+    kv_cache_mb: number;
+    usable_free_mb: number;
+    usage_percent: number;
+  };
+  tier3_ssd: {
+    storage_path: string;
+    total_gb: number;
+    free_gb: number;
+    cache_used_mb: number;
+    max_cache_gb: number;
+    spilling: boolean;
+  };
+}
+
+export interface FlexHotSwap {
+  in_progress: boolean;
+  source_model: string;
+  target_model: string;
+  phase: string;
+  bytes_transferred: number;
+  total_bytes: number;
+  progress_percent: number;
+  elapsed_sec: number;
+  estimated_remaining_sec: number;
+}
+
+export interface FlexQueueConcurrency {
+  active_requests: number;
+  queued_requests: number;
+  max_queue_depth: number;
+  active_sessions: number;
+  max_sessions: number;
+  estimated_wait_sec: number;
+}
+
+export interface FlexPerformance {
+  last_prefill_tok_per_sec: number;
+  last_decode_tok_per_sec: number;
+  total_requests_served: number;
+  total_tokens_generated: number;
+  prefix_cache_hits_tokens: number;
+  mtp_drafts: number;
+  mtp_accepts: number;
+  mtp_acceptance_rate: number;
+}
+
+export interface FlexRegisteredModel {
+  id: string;
+  path: string;
+  architecture: string;
+  format: string;
+  size_mb: number;
+  is_active: boolean;
+  status: string;
+}
+
+export interface FlexTelemetrySnapshot {
+  timestamp_ms: number;
+  uptime_sec: number;
+  server_state: "idle" | "generating" | "swapping" | "loading" | string;
+  active_slots: number;
+  max_slots: number;
+  kv_cache_vram_pct: number;
+  kv_cache_ram_pct: number;
+  spilling_to_ssd: boolean;
+  available_headroom: number;
+  active_model: FlexActiveModel;
+  batching: FlexBatching;
+  hot_expert_cache: FlexHotExpertCache;
+  storage_tiers: FlexStorageTiers;
+  hot_swap: FlexHotSwap;
+  queue_and_concurrency: FlexQueueConcurrency;
+  performance: FlexPerformance;
+  registered_models: FlexRegisteredModel[];
+}
+
+export interface FlexHistoryPoint {
+  timestamp_ms: number;
+  vram_usage_pct: number;
+  vram_weights_mb: number;
+  vram_kv_mb: number;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  kv_cache_vram_pct: number;
+  kv_cache_ram_pct: number;
+  ram_usage_pct: number;
+  active_slots: number;
+  queued_requests: number;
+  last_decode_tok_per_sec: number;
+  last_prefill_tok_per_sec: number;
+  hot_expert_hit_rate: number;
+  mtp_acceptance_rate: number;
+}
+
+export interface FlexInstanceInfo {
+  id: string;
+  label: string;
+  serverName: string;
+  baseUrl: string;
+  telemetryUrl: string;
+  purgeUrl: string;
+  models: string[];
+  online: boolean;
+  serverState: string | null;
+  activeModel: string | null;
+  lastSeen: string | null;
+  lastError: string | null;
+}
