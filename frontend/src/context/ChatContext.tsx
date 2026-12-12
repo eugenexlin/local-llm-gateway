@@ -33,11 +33,25 @@ export interface ChatMessageItem {
   promptSeconds?: number;
   completionTokens?: number;
   completionSeconds?: number;
+  attachments?: Array<{
+    assetId: string;
+    url: string;
+    mimeType: string;
+    width?: number | null;
+    height?: number | null;
+  }>;
 }
 
 export interface Conversation {
   id: string;
   title: string;
+  customTitle?: string | null;
+  model?: string;
+  archived?: boolean;
+  archivedAt?: number | null;
+  pinned?: boolean;
+  turnCount?: number;
+  messagesLoaded?: boolean;
   messages: ChatMessageItem[];
   createdAt: number;
   updatedAt: number;
@@ -49,10 +63,27 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
+interface ServerConversationSummary {
+  id: string;
+  title: string;
+  customTitle: string | null;
+  displayTitle: string;
+  model: string;
+  profileId: string;
+  archived: boolean;
+  archivedAt: number | null;
+  pinned: boolean;
+  turnCount: number;
+  estimatedTokens: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 interface ChatContextType {
   conversations: Record<string, Conversation>;
   activeConversationId: string;
   activeConversation: Conversation | null;
+  conversationsLoading: boolean;
   setSelectedApiKeyId: (id: string) => void;
   messages: ChatMessageItem[];
   isLoading: boolean;
@@ -78,8 +109,12 @@ interface ChatContextType {
   forkConversation: (index: number) => string;
   createConversation: () => void;
   switchConversation: (id: string) => void;
+  archiveConversation: (id: string) => void;
+  unarchiveConversation: (id: string) => void;
+  pinConversation: (id: string, pinned: boolean) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string, title: string) => void;
+  refreshConversations: () => Promise<void>;
   clearHistory: () => void;
   setError: (error: string | null) => void;
   scrollState: ChatScrollState;
@@ -93,6 +128,7 @@ export interface ChatScrollState {
 
 const pubUrl = "";
 const STORAGE_CONVERSATIONS_KEY = "llm_conversations";
+const STORAGE_MIGRATED_KEY = "llm_conversations_migrated_v1";
 const STORAGE_ACTIVE_KEY_KEY = "llm_active_conversation_id";
 const STORAGE_REASONING_KEY = "llm_include_reasoning_in_context";
 const STORAGE_SETTINGS_KEY = "llm_chat_settings";
@@ -104,7 +140,10 @@ function generateId(): string {
 }
 
 function createClientRequestId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return `web-${crypto.randomUUID()}`;
   }
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -119,6 +158,26 @@ function truncateTitle(title: string, maxLength: number = 40): string {
     : truncated + "...";
 }
 
+function summaryToConversation(
+  s: ServerConversationSummary,
+  existing?: Conversation,
+): Conversation {
+  return {
+    id: s.id,
+    title: s.displayTitle || s.title || "New Chat",
+    customTitle: s.customTitle,
+    model: s.model,
+    archived: s.archived,
+    archivedAt: s.archivedAt,
+    pinned: s.pinned,
+    turnCount: s.turnCount,
+    messagesLoaded: existing?.messagesLoaded ?? false,
+    messages: existing?.messages ?? [],
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+  };
+}
+
 export function ChatProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -128,15 +187,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const [conversations, setConversations] = useState<
     Record<string, Conversation>
-  >(() => {
-    try {
-      if (!userId) return {};
-      const stored = getItem(userId, STORAGE_CONVERSATIONS_KEY);
-      return stored ? JSON.parse(stored) : {};
-    } catch {
-      return {};
-    }
-  });
+  >({});
+  const [conversationsLoading, setConversationsLoading] =
+    useState<boolean>(false);
 
   const [activeConversationId, setActiveConversationIdState] = useState<string>(
     () => {
@@ -161,6 +214,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const firstTokenTimeRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const readerRef = useRef<ReadableStreamDefaultReader | null>(null);
+  const conversationsRef = useRef<Record<string, Conversation>>(conversations);
+  conversationsRef.current = conversations;
+
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
   const [includeReasoningInContext, setIncludeReasoningInContextState] =
     useState<boolean>(() => {
@@ -174,7 +230,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
 
   const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [modelInfo, setModelInfo] = useState<Record<string, { contextLength?: number | null }>>({});
+  const [modelInfo, setModelInfo] = useState<
+    Record<string, { contextLength?: number | null }>
+  >({});
 
   useEffect(() => {
     const fetchModels = async () => {
@@ -210,8 +268,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             );
           }
         }
-      } catch (error) {
-        console.error("Error fetching models:", error);
+      } catch (err) {
+        console.error("Error fetching models:", err);
       }
     };
     fetchModels();
@@ -245,20 +303,174 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
   });
 
-  const maxContextTokens = modelInfo[chatSettings.selectedModel]?.contextLength ?? 128000;
+  const maxContextTokens =
+    modelInfo[chatSettings.selectedModel]?.contextLength ?? 128000;
 
   const [inputContent, setInputContentState] = useState("");
   const setInputContent = useCallback((content: string) => {
     setInputContentState(content);
   }, []);
 
+  const loadConversationMessages = useCallback(async (id: string) => {
+    if (!id) return;
+    try {
+      const res = await fetch(
+        `${pubUrl}/api/conversations/${encodeURIComponent(id)}?limit=500`,
+        { credentials: "include", cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const detail: {
+        conversation: ServerConversationSummary;
+        messages: ChatMessageItem[];
+      } = await res.json();
+      setConversations((prev) => {
+        const existing = prev[id];
+        return {
+          ...prev,
+          [id]: {
+            ...summaryToConversation(detail.conversation, existing),
+            messages: detail.messages || [],
+            messagesLoaded: true,
+          },
+        };
+      });
+    } catch (err) {
+      console.error("Error loading conversation messages:", err);
+    }
+  }, []);
+
+  const refreshConversations = useCallback(async () => {
+    if (!userId) return;
+    setConversationsLoading(true);
+    try {
+      // One-time seamless import from legacy browser localStorage
+      try {
+        const alreadyMigrated = getItem(userId, STORAGE_MIGRATED_KEY);
+        const legacyRaw = getItem(userId, STORAGE_CONVERSATIONS_KEY);
+        if (!alreadyMigrated && legacyRaw) {
+          const parsed = JSON.parse(legacyRaw);
+          const legacyList = Object.values(parsed || {});
+          if (Array.isArray(legacyList) && legacyList.length > 0) {
+            const importRes = await fetch(
+              `${pubUrl}/api/conversations/import`,
+              {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ conversations: legacyList }),
+              },
+            );
+            if (importRes.ok) {
+              setItem(userId, STORAGE_MIGRATED_KEY, "true");
+            }
+          } else {
+            setItem(userId, STORAGE_MIGRATED_KEY, "true");
+          }
+        }
+      } catch {
+        // Non-fatal: continue loading server conversations
+      }
+
+      const res = await fetch(`${pubUrl}/api/conversations?filter=all`, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data: { conversations: ServerConversationSummary[] } =
+        await res.json();
+
+      const nextMap: Record<string, Conversation> = {};
+      const current = conversationsRef.current;
+      for (const summary of data.conversations || []) {
+        nextMap[summary.id] = summaryToConversation(
+          summary,
+          current[summary.id],
+        );
+      }
+      setConversations(nextMap);
+
+      setActiveConversationIdState((prevActive) => {
+        if (prevActive && nextMap[prevActive]) return prevActive;
+        const firstActive = (data.conversations || []).find((c) => !c.archived);
+        return firstActive?.id || "";
+      });
+    } catch (err) {
+      console.error("Error fetching conversations:", err);
+    } finally {
+      setConversationsLoading(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) {
+      setConversations({});
+      setActiveConversationIdState("");
+      return;
+    }
+    refreshConversations();
+  }, [userId, refreshConversations]);
+
+  // Lazy-load messages whenever activeConversationId points to an unloaded conversation
+  useEffect(() => {
+    if (!activeConversationId || !userId) return;
+    const conv = conversations[activeConversationId];
+    if (conv && !conv.messagesLoaded) {
+      loadConversationMessages(activeConversationId);
+    }
+  }, [activeConversationId, conversations, userId, loadConversationMessages]);
+
+  const persistMessagesToServer = useCallback(
+    async (
+      convId: string,
+      msgs: ChatMessageItem[],
+      title?: string,
+      model?: string,
+    ) => {
+      try {
+        const res = await fetch(
+          `${pubUrl}/api/conversations/${encodeURIComponent(convId)}/messages`,
+          {
+            method: "PUT",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              messages: msgs,
+              ...(title ? { title } : {}),
+              ...(model ? { model } : {}),
+            }),
+          },
+        );
+        if (res.ok) {
+          const summary: ServerConversationSummary = await res.json();
+          setConversations((prev) => {
+            const existing = prev[convId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [convId]: {
+                ...summaryToConversation(summary, existing),
+                messages: existing.messages,
+                messagesLoaded: true,
+              },
+            };
+          });
+        }
+      } catch (err) {
+        console.error("Error persisting conversation messages:", err);
+      }
+    },
+    [],
+  );
+
   const revertToMessage = useCallback(
     (index: number) => {
+      const targetId = activeConversationId;
+      if (!targetId) return;
+
       setConversations((prev) => {
-        const conv = prev[activeConversationId];
+        const conv = prev[targetId];
         if (!conv) return prev;
 
-        // Find the last user message at or before the target index
         let endIndex = -1;
         for (let i = index; i >= 0; i--) {
           if (conv.messages[i]?.role === "user") {
@@ -266,8 +478,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             break;
           }
         }
-
-        // If no user message found, just keep up to the target index
         if (endIndex === -1) {
           endIndex = index;
         }
@@ -275,57 +485,98 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const updatedMessages = conv.messages.slice(0, endIndex);
         return {
           ...prev,
-          [activeConversationId]: {
+          [targetId]: {
             ...conv,
             messages: updatedMessages,
             updatedAt: Date.now(),
           },
         };
       });
+
+      fetch(`${pubUrl}/api/conversations/${encodeURIComponent(targetId)}/revert`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index }),
+      }).catch((err) => console.error("Error reverting conversation:", err));
     },
-    [activeConversationId, setConversations],
+    [activeConversationId],
   );
 
   const forkConversation = useCallback(
     (index: number) => {
-      let forkedId = "";
-      setConversations((prev) => {
-        const conv = prev[activeConversationId];
-        if (!conv) return prev;
+      const sourceId = activeConversationId;
+      const source = conversationsRef.current[sourceId];
+      if (!source) return "";
 
-        // Find the last assistant message at or before the target index
-        let endIndex = -1;
-        for (let i = index; i >= 0; i--) {
-          if (conv.messages[i]?.role === "assistant") {
-            endIndex = i;
-            break;
-          }
+      let endIndex = -1;
+      for (let i = index; i >= 0; i--) {
+        if (source.messages[i]?.role === "assistant") {
+          endIndex = i;
+          break;
         }
+      }
+      if (endIndex === -1) endIndex = index;
 
-        if (endIndex === -1) endIndex = index;
+      const forkedMessages = source.messages.slice(0, endIndex + 1);
+      const tempId = generateId();
+      const forkedTitle = `Fork of ${source.title}`;
 
-        const forkedMessages = conv.messages.slice(0, endIndex + 1);
-        forkedId = generateId();
+      const optimisticFork: Conversation = {
+        id: tempId,
+        title: forkedTitle,
+        model: source.model || chatSettings.selectedModel,
+        archived: false,
+        pinned: false,
+        messagesLoaded: true,
+        messages: forkedMessages,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
 
-        const forkedConversation: Conversation = {
-          id: forkedId,
-          title: `Fork of ${conv.title}`,
-          messages: forkedMessages,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
+      setConversations((prev) => ({
+        ...prev,
+        [tempId]: optimisticFork,
+      }));
+      setActiveConversationIdState(tempId);
+      setLastUsage(null);
 
-        setLastUsage(null);
+      fetch(`${pubUrl}/api/conversations/${encodeURIComponent(sourceId)}/fork`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            detail: {
+              conversation: ServerConversationSummary;
+              messages: ChatMessageItem[];
+            } | null,
+          ) => {
+            if (!detail) return;
+            const realId = detail.conversation.id;
+            setConversations((prev) => {
+              const next = { ...prev };
+              delete next[tempId];
+              next[realId] = {
+                ...summaryToConversation(detail.conversation),
+                messages: detail.messages || forkedMessages,
+                messagesLoaded: true,
+              };
+              return next;
+            });
+            setActiveConversationIdState((curr) =>
+              curr === tempId ? realId : curr,
+            );
+          },
+        )
+        .catch((err) => console.error("Error forking conversation:", err));
 
-        return {
-          ...prev,
-          [forkedId]: forkedConversation,
-        };
-      });
-      setActiveConversationIdState(forkedId);
-      return forkedId;
+      return tempId;
     },
-    [setConversations],
+    [activeConversationId, chatSettings.selectedModel],
   );
 
   const activeConversation = conversations[activeConversationId] || null;
@@ -341,20 +592,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
     return Math.max(0, Math.round(totalChars / 4));
   }, [messages, includeReasoningInContext]);
-
-  useEffect(() => {
-    if (Object.keys(conversations).length > 0 && userId) {
-      try {
-        setItem(
-          userId,
-          STORAGE_CONVERSATIONS_KEY,
-          JSON.stringify(conversations),
-        );
-      } catch {
-        // Storage full or unavailable
-      }
-    }
-  }, [conversations, userId]);
 
   useEffect(() => {
     if (activeConversationId && userId) {
@@ -398,26 +635,128 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setChatSettingsState((prev) => ({ ...prev, ...partial }));
   }, []);
 
+  const createConversationOnServer = useCallback(
+    async (title = "New Chat"): Promise<Conversation> => {
+      const res = await fetch(`${pubUrl}/api/conversations`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          model: chatSettings.selectedModel,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to create conversation (HTTP ${res.status})`);
+      }
+      const summary: ServerConversationSummary = await res.json();
+      return {
+        ...summaryToConversation(summary),
+        messages: [],
+        messagesLoaded: true,
+      };
+    },
+    [chatSettings.selectedModel],
+  );
+
   const createConversation = useCallback(() => {
-    const id = generateId();
-    const newConversation: Conversation = {
-      id,
-      title: "New Chat",
-      messages: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    setConversations((prev) => ({
-      ...prev,
-      [id]: newConversation,
-    }));
-    setActiveConversationIdState(id);
-    setLastUsage(null);
-  }, []);
+    createConversationOnServer("New Chat")
+      .then((created) => {
+        setConversations((prev) => ({
+          ...prev,
+          [created.id]: created,
+        }));
+        setActiveConversationIdState(created.id);
+        setLastUsage(null);
+      })
+      .catch((err) => {
+        console.error("Error creating conversation:", err);
+        setError("Failed to create conversation");
+      });
+  }, [createConversationOnServer]);
 
   const switchConversation = useCallback((id: string) => {
     setActiveConversationIdState(id);
     setLastUsage(null);
+  }, []);
+
+  const archiveConversation = useCallback(
+    (id: string) => {
+      setConversations((prev) => {
+        const conv = prev[id];
+        if (!conv) return prev;
+        return {
+          ...prev,
+          [id]: {
+            ...conv,
+            archived: true,
+            archivedAt: Date.now(),
+            pinned: false,
+            updatedAt: Date.now(),
+          },
+        };
+      });
+
+      if (activeConversationId === id) {
+        const remainingActive = Object.values(conversationsRef.current)
+          .filter((c) => c.id !== id && !c.archived)
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setActiveConversationIdState(remainingActive[0]?.id || "");
+        setLastUsage(null);
+      }
+
+      fetch(`${pubUrl}/api/conversations/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived: true }),
+      }).catch((err) => console.error("Error archiving conversation:", err));
+    },
+    [activeConversationId],
+  );
+
+  const unarchiveConversation = useCallback((id: string) => {
+    setConversations((prev) => {
+      const conv = prev[id];
+      if (!conv) return prev;
+      return {
+        ...prev,
+        [id]: {
+          ...conv,
+          archived: false,
+          archivedAt: null,
+          updatedAt: Date.now(),
+        },
+      };
+    });
+
+    fetch(`${pubUrl}/api/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived: false }),
+    }).catch((err) => console.error("Error restoring conversation:", err));
+  }, []);
+
+  const pinConversation = useCallback((id: string, pinned: boolean) => {
+    setConversations((prev) => {
+      const conv = prev[id];
+      if (!conv) return prev;
+      return {
+        ...prev,
+        [id]: {
+          ...conv,
+          pinned,
+        },
+      };
+    });
+
+    fetch(`${pubUrl}/api/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned }),
+    }).catch((err) => console.error("Error pinning conversation:", err));
   }, []);
 
   const deleteConversation = useCallback(
@@ -428,16 +767,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return next;
       });
       if (activeConversationId === id) {
-        const remaining = Object.keys(conversations).filter((k) => k !== id);
-        if (remaining.length > 0) {
-          setActiveConversationIdState(remaining[0]);
-        } else {
-          setActiveConversationIdState("");
-        }
+        const remaining = Object.values(conversationsRef.current)
+          .filter((c) => c.id !== id && !c.archived)
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setActiveConversationIdState(remaining[0]?.id || "");
         setLastUsage(null);
       }
+
+      const purgeParams = selectedKeyId
+        ? `?purgeCache=true&keyId=${encodeURIComponent(selectedKeyId)}`
+        : "";
+      fetch(
+        `${pubUrl}/api/conversations/${encodeURIComponent(id)}${purgeParams}`,
+        {
+          method: "DELETE",
+          credentials: "include",
+        },
+      ).catch((err) => console.error("Error deleting conversation:", err));
     },
-    [activeConversationId, conversations],
+    [activeConversationId, selectedKeyId],
   );
 
   const renameConversation = useCallback((id: string, title: string) => {
@@ -449,10 +797,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         [id]: {
           ...conv,
           title,
+          customTitle: title,
           updatedAt: Date.now(),
         },
       };
     });
+
+    fetch(`${pubUrl}/api/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customTitle: title }),
+    }).catch((err) => console.error("Error renaming conversation:", err));
   }, []);
 
   const sendMessage = useCallback(
@@ -468,43 +824,65 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       };
 
       let convId = activeConversationId;
+      let existingConv = convId ? conversationsRef.current[convId] : undefined;
 
-      // If no active conversation, create one
-      if (!convId || !conversations[convId]) {
-        convId = generateId();
-        const newConversation: Conversation = {
-          id: convId,
-          title: truncateTitle(content.trim(), 35),
-          messages: [],
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        setConversations((prev) => ({
-          ...prev,
-          [convId]: newConversation,
-        }));
-        setActiveConversationIdState(convId);
+      if (!convId || !existingConv) {
+        try {
+          const created = await createConversationOnServer(
+            truncateTitle(content.trim(), 35),
+          );
+          convId = created.id;
+          existingConv = created;
+          setConversations((prev) => ({
+            ...prev,
+            [created.id]: created,
+          }));
+          setActiveConversationIdState(created.id);
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to create conversation",
+          );
+          return;
+        }
+      } else if (existingConv.archived) {
+        // Replying to an archived conversation restores it automatically
+        unarchiveConversation(convId);
       }
 
       const assistantMessage: ChatMessageItem = {
         role: "assistant",
         content: "",
         timestamp: Date.now(),
+        streamStartMs: Date.now(),
       };
 
+      const shouldAutoName =
+        !existingConv.customTitle &&
+        existingConv.title === "New Chat" &&
+        existingConv.messages.length === 0;
+      const nextTitle = shouldAutoName
+        ? truncateTitle(content.trim(), 35)
+        : existingConv.title;
+
+      const baseMessages = [...(existingConv.messages || [])];
+      const workingMessages: ChatMessageItem[] = [
+        ...baseMessages,
+        userMessage,
+        assistantMessage,
+      ];
+
       setConversations((prev) => {
-        const conv = prev[convId];
-        if (!conv) return prev;
-        const shouldAutoName =
-          conv.title === "New Chat" && conv.messages.length === 0;
+        const conv = prev[convId] || existingConv!;
         return {
           ...prev,
           [convId]: {
             ...conv,
-            title: shouldAutoName
-              ? truncateTitle(content.trim(), 35)
-              : conv.title,
-            messages: [...conv.messages, userMessage, assistantMessage],
+            title: nextTitle,
+            archived: false,
+            messagesLoaded: true,
+            messages: workingMessages,
             updatedAt: Date.now(),
           },
         };
@@ -512,22 +890,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       setStreamingConversationId(convId);
       streamStartTimeRef.current = Date.now();
-      setConversations((prev) => {
-        const conv = prev[convId];
-        if (!conv) return prev;
-        const msgs = [...conv.messages];
-        const lastIdx = msgs.length - 1;
-        if (msgs[lastIdx]?.role === "assistant") {
-          msgs[lastIdx] = { ...msgs[lastIdx], streamStartMs: Date.now() };
-        }
-        return { ...prev, [convId]: { ...conv, messages: msgs } };
-      });
+      firstTokenTimeRef.current = 0;
       setError(null);
 
-      const conversationHistory = [
-        ...(conversations[convId]?.messages || []),
-        userMessage,
-      ];
+      const conversationHistory = [...baseMessages, userMessage];
 
       try {
         const formatMessages = (msgs: typeof conversationHistory) => {
@@ -567,6 +933,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           headers: {
             "Content-Type": "application/json",
             "X-Request-ID": clientReqId,
+            "X-Session-ID": convId,
           },
           credentials: "include",
           body: JSON.stringify({
@@ -614,7 +981,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             const data = trimmed.slice(6);
             if (data === "[DONE]") continue;
 
-            // Parse usage data
             if (!usageParsed && data.includes('"usage"')) {
               try {
                 const parsed = JSON.parse(data);
@@ -643,75 +1009,76 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               if (!delta) continue;
 
               const reasoning = delta.reasoning || delta.reasoning_content;
-              const content = delta.content;
+              const contentDelta = delta.content;
 
-              if (reasoning || content) {
+              if (reasoning || contentDelta) {
                 if (firstTokenTimeRef.current === 0) {
                   firstTokenTimeRef.current = Date.now();
                   setHasFirstToken(true);
                 }
+                const lastIdx = workingMessages.length - 1;
+                const msg = workingMessages[lastIdx];
+
+                let newContent = msg.content;
+                let newThinking = msg.thinking || "";
+
+                if (contentDelta) {
+                  const thinkStart = contentDelta.indexOf("<think>");
+                  const thinkEnd = contentDelta.lastIndexOf("</think>");
+
+                  if (
+                    thinkStart !== -1 &&
+                    thinkEnd !== -1 &&
+                    thinkEnd > thinkStart
+                  ) {
+                    const beforeThinking = contentDelta.slice(0, thinkStart);
+                    const thinkingContent = contentDelta.slice(
+                      thinkStart + 7,
+                      thinkEnd,
+                    );
+                    const afterThinking = contentDelta.slice(thinkEnd + 8);
+
+                    if (beforeThinking) {
+                      newContent = newContent + beforeThinking;
+                    }
+                    if (thinkingContent) {
+                      newThinking = newThinking + thinkingContent;
+                    }
+                    if (afterThinking) {
+                      newContent = newContent + afterThinking;
+                    }
+                  } else {
+                    newContent = newContent + contentDelta;
+                  }
+                }
+
+                if (reasoning) {
+                  newThinking = newThinking + reasoning;
+                }
+
+                const estimatedCompletionTokens = Math.max(
+                  0,
+                  Math.round(
+                    (newContent.length + (newThinking?.length || 0)) / 4,
+                  ),
+                );
+
+                workingMessages[lastIdx] = {
+                  ...msg,
+                  content: newContent,
+                  thinking: newThinking || undefined,
+                  completionTokens: estimatedCompletionTokens,
+                };
+
+                const snapshotMsgs = [...workingMessages];
                 setConversations((prev) => {
                   const conv = prev[convId];
                   if (!conv) return prev;
-                  const updatedMessages = [...conv.messages];
-                  const lastIdx = updatedMessages.length - 1;
-                  const msg = updatedMessages[lastIdx];
-
-                  let newContent = msg.content;
-                  let newThinking = msg.thinking || "";
-
-                  if (content) {
-                    const thinkStart = content.indexOf("<think>");
-                    const thinkEnd = content.lastIndexOf("</think>");
-
-                    if (
-                      thinkStart !== -1 &&
-                      thinkEnd !== -1 &&
-                      thinkEnd > thinkStart
-                    ) {
-                      const beforeThinking = content.slice(0, thinkStart);
-                      const thinkingContent = content.slice(
-                        thinkStart + 7,
-                        thinkEnd,
-                      );
-                      const afterThinking = content.slice(thinkEnd + 8);
-
-                      if (beforeThinking) {
-                        newContent = newContent + beforeThinking;
-                      }
-                      if (thinkingContent) {
-                        newThinking = newThinking + thinkingContent;
-                      }
-                      if (afterThinking) {
-                        newContent = newContent + afterThinking;
-                      }
-                    } else {
-                      newContent = newContent + content;
-                    }
-                  }
-
-                  if (reasoning) {
-                    newThinking = newThinking + reasoning;
-                  }
-
-                  const estimatedCompletionTokens = Math.max(
-                    0,
-                    Math.round(
-                      (newContent.length + (newThinking?.length || 0)) / 4,
-                    ),
-                  );
-
-                  updatedMessages[lastIdx] = {
-                    ...msg,
-                    content: newContent,
-                    thinking: newThinking || undefined,
-                    completionTokens: estimatedCompletionTokens,
-                  };
                   return {
                     ...prev,
                     [convId]: {
                       ...conv,
-                      messages: updatedMessages,
+                      messages: snapshotMsgs,
                       updatedAt: Date.now(),
                     },
                   };
@@ -739,84 +1106,86 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               10
             : undefined;
 
+        const lastIdx = workingMessages.length - 1;
+        workingMessages[lastIdx] = {
+          ...workingMessages[lastIdx],
+          promptTokens: lastUsageData?.prompt_tokens || 0,
+          completionTokens:
+            lastUsageData?.completion_tokens ||
+            workingMessages[lastIdx].completionTokens ||
+            0,
+          promptSeconds,
+          completionSeconds,
+        };
+
+        const finalMsgs = [...workingMessages];
         setConversations((prev) => {
           const conv = prev[convId];
           if (!conv) return prev;
-          const updatedMessages = [...conv.messages];
-          const lastIdx = updatedMessages.length - 1;
-          const msg = updatedMessages[lastIdx];
-          updatedMessages[lastIdx] = {
-            ...msg,
-            content: msg.content,
-            promptTokens: lastUsageData?.prompt_tokens || 0,
-            completionTokens: lastUsageData?.completion_tokens || 0,
-            promptSeconds,
-            completionSeconds,
-          };
           return {
             ...prev,
             [convId]: {
               ...conv,
-              messages: updatedMessages,
+              title: nextTitle,
+              messages: finalMsgs,
               updatedAt: Date.now(),
             },
           };
         });
 
+        await persistMessagesToServer(
+          convId,
+          finalMsgs,
+          nextTitle,
+          chatSettings.selectedModel,
+        );
+
         firstTokenTimeRef.current = 0;
         streamStartTimeRef.current = 0;
       } catch (e: any) {
+        const lastIdx = workingMessages.length - 1;
         if (e.name === "AbortError") {
-          // User aborted - don't show error, just clean up
-          setConversations((prev) => {
-            const conv = prev[convId];
-            if (!conv) return prev;
-            const updatedMessages = [...conv.messages];
-            const lastIdx = updatedMessages.length - 1;
-            if (
-              updatedMessages[lastIdx]?.role === "assistant" &&
-              !updatedMessages[lastIdx].content
-            ) {
-              updatedMessages[lastIdx] = {
-                ...updatedMessages[lastIdx],
-                content: "Generation cancelled.",
-              };
-            }
-            return {
-              ...prev,
-              [convId]: {
-                ...conv,
-                messages: updatedMessages,
-                updatedAt: Date.now(),
-              },
+          if (
+            workingMessages[lastIdx]?.role === "assistant" &&
+            !workingMessages[lastIdx].content
+          ) {
+            workingMessages[lastIdx] = {
+              ...workingMessages[lastIdx],
+              content: "Generation cancelled.",
             };
-          });
+          }
         } else {
           setError(e.message || "Failed to send message");
-          setConversations((prev) => {
-            const conv = prev[convId];
-            if (!conv) return prev;
-            const updatedMessages = [...conv.messages];
-            const lastIdx = updatedMessages.length - 1;
-            if (
-              updatedMessages[lastIdx]?.role === "assistant" &&
-              !updatedMessages[lastIdx].content
-            ) {
-              updatedMessages[lastIdx] = {
-                ...updatedMessages[lastIdx],
-                content: "Sorry, I encountered an error. Please try again.",
-              };
-            }
-            return {
-              ...prev,
-              [convId]: {
-                ...conv,
-                messages: updatedMessages,
-                updatedAt: Date.now(),
-              },
+          if (
+            workingMessages[lastIdx]?.role === "assistant" &&
+            !workingMessages[lastIdx].content
+          ) {
+            workingMessages[lastIdx] = {
+              ...workingMessages[lastIdx],
+              content: "Sorry, I encountered an error. Please try again.",
             };
-          });
+          }
         }
+
+        const finalMsgs = [...workingMessages];
+        setConversations((prev) => {
+          const conv = prev[convId];
+          if (!conv) return prev;
+          return {
+            ...prev,
+            [convId]: {
+              ...conv,
+              messages: finalMsgs,
+              updatedAt: Date.now(),
+            },
+          };
+        });
+        await persistMessagesToServer(
+          convId,
+          finalMsgs,
+          nextTitle,
+          chatSettings.selectedModel,
+        );
       } finally {
         abortControllerRef.current = null;
         readerRef.current = null;
@@ -827,19 +1196,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     },
     [
-      messages,
-      streamingConversationId,
+      isLoading,
       selectedKeyId,
       activeConversationId,
-      conversations,
+      chatSettings.selectedModel,
+      chatSettings.systemPrompt,
+      includeReasoningInContext,
+      createConversationOnServer,
+      unarchiveConversation,
+      persistMessagesToServer,
     ],
   );
 
   const clearHistory = useCallback(() => {
     if (activeConversationId) {
-      deleteConversation(activeConversationId);
+      archiveConversation(activeConversationId);
     }
-  }, [activeConversationId, deleteConversation]);
+  }, [activeConversationId, archiveConversation]);
 
   const abortCurrentRequest = useCallback(() => {
     const reqIdToCancel = activeRequestIdRef.current;
@@ -847,17 +1220,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setActiveRequestId(null);
     setHasFirstToken(false);
 
-    // Abort the fetch request (triggers TCP disconnect abort upstream)
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
-    // Close the stream reader
     if (readerRef.current) {
       readerRef.current.releaseLock();
       readerRef.current = null;
     }
-    // Explicitly cancel queued/swapping/running job on flex-rocm-inference
     if (reqIdToCancel) {
       fetch(
         `${pubUrl}/api/flex-telemetry/jobs/${encodeURIComponent(reqIdToCancel)}/cancel`,
@@ -869,7 +1239,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         },
       ).catch(() => {});
     }
-    // Clear the streaming state
     setStreamingConversationId(null);
   }, []);
 
@@ -884,6 +1253,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         conversations,
         activeConversationId,
         activeConversation,
+        conversationsLoading,
         messages,
         isLoading,
         streamingConversationId,
@@ -895,7 +1265,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         maxContextTokens,
         apiKeys,
         apiKeyLoading,
-        selectedKeyId: selectedKeyId,
+        selectedKeyId,
         setSelectedApiKeyId,
         includeReasoningInContext,
         setIncludeReasoningInContext,
@@ -909,8 +1279,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         sendMessage,
         createConversation,
         switchConversation,
+        archiveConversation,
+        unarchiveConversation,
+        pinConversation,
         deleteConversation,
         renameConversation,
+        refreshConversations,
         clearHistory,
         setError,
         scrollState,

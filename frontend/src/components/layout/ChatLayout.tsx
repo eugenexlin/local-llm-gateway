@@ -1,4 +1,4 @@
-import { Box, IconButton, Tooltip } from "@mui/material";
+import { Alert, Box, Button, IconButton, Tooltip } from "@mui/material";
 import ChatMessageList from "../chat/ChatMessageList";
 import ChatSetupModal from "../chat/ChatSetupModal";
 import ChatInput from "../chat/ChatInput";
@@ -9,9 +9,11 @@ import { useState, useCallback } from "react";
 import { sharedGlassStyle } from "../../utils/styles";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
+import UnarchiveIcon from "@mui/icons-material/Unarchive";
 
 export const ChatLayout = () => {
   const {
+    activeConversation,
     messages,
     selectedKeyId,
     scrollState,
@@ -22,6 +24,7 @@ export const ChatLayout = () => {
     hasFirstToken,
     chatSettings,
     abortCurrentRequest,
+    unarchiveConversation,
   } = useChat();
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
 
@@ -94,6 +97,26 @@ export const ChatLayout = () => {
         justifyContent: "center",
       }}
     >
+      {/* Archived conversation banner */}
+      {activeConversation?.archived && (
+        <Alert
+          severity="info"
+          sx={{ mb: 1.5 }}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              startIcon={<UnarchiveIcon fontSize="small" />}
+              onClick={() => unarchiveConversation(activeConversation.id)}
+            >
+              Restore
+            </Button>
+          }
+        >
+          This conversation is archived. Sending a new message will automatically
+          restore it to Active.
+        </Alert>
+      )}
       {/* Navigation Controls */}
       {messages.length > 0 && (
         <Box

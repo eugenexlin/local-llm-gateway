@@ -13,6 +13,8 @@ import metrics from './routes/metrics';
 import proxy from './routes/proxy';
 import serverStats from './routes/serverStats';
 import flexTelemetry from './routes/flexTelemetry';
+import conversations from './routes/conversations';
+import media from './routes/media';
 import { startStatsHistoryCollector, startRemoteStatsPolling } from './utils/systemMetrics';
 import { startServerHealthChecks, getServerHealth } from './utils/serverHealth';
 import { startFlexTelemetryPolling } from './utils/flexTelemetry';
@@ -104,6 +106,8 @@ app.use('/api/api-keys', apiKeys);
 app.use('/api/metrics', metrics);
 app.use('/api/server-stats', serverStats);
 app.use('/api/flex-telemetry', flexTelemetry);
+app.use('/api/conversations', conversations);
+app.use('/api/media', media);
 app.use('/api/chat', chat);
 app.use('/v1', (req, res, next) => {
   if (process.env.SUPPRESS_CONSOLE !== 'true') {

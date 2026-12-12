@@ -1,10 +1,15 @@
 import Database from 'better-sqlite3';
+import fs from 'fs';
 import path from 'path';
 import config from './config';
 import type { MetricType, GranularitySeconds } from './types/metrics';
 import { roundToGranularity } from './utils/granularity';
 
 const DB_PATH = path.join(__dirname, '../', config.databasePath);
+
+export function getDataDir(): string {
+  return path.dirname(DB_PATH);
+}
 
 let db: Database.Database | null = null;
 let initialized = false;
@@ -119,9 +124,11 @@ export interface Granularity {
 }
 
 export function init(): void {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   db = new Database(DB_PATH);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
 
   createSchema();
 
@@ -202,6 +209,60 @@ function createSchema(): void {
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_usage_timestamp ON usage_logs(timestamp)`);
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_usage_api_key ON usage_logs(api_key_id)`);
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_logs(model)`);
+
+  // Conversations & two-track feed persistence
+  db!.exec(`
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT 'New Chat',
+      custom_title TEXT DEFAULT NULL,
+      model TEXT DEFAULT '',
+      profile_id TEXT DEFAULT 'default',
+      archived INTEGER NOT NULL DEFAULT 0,
+      archived_at INTEGER DEFAULT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      turn_count INTEGER NOT NULL DEFAULT 0,
+      estimated_tokens INTEGER NOT NULL DEFAULT 0,
+      context_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+
+  db!.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_events (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      type TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+    )
+  `);
+
+  db!.exec(`
+    CREATE TABLE IF NOT EXISTS media_assets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      conversation_id TEXT DEFAULT NULL,
+      kind TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      width INTEGER DEFAULT NULL,
+      height INTEGER DEFAULT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      file_path TEXT NOT NULL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+    )
+  `);
+
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_user_listing ON conversations(user_id, archived, pinned DESC, updated_at DESC)`);
+  db!.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_events_conv_seq ON conversation_events(conversation_id, seq)`);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_user_created ON media_assets(user_id, created_at DESC)`);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_conversation ON media_assets(conversation_id)`);
 }
 
 export function createApiKey({ id, name, key_hash, description, user_id }: {
@@ -935,6 +996,9 @@ export function getTimestampTemplate(
 }
 
 export function clearDatabase(): void {
+  db!.prepare('DELETE FROM media_assets').run();
+  db!.prepare('DELETE FROM conversation_events').run();
+  db!.prepare('DELETE FROM conversations').run();
   db!.prepare('DELETE FROM usage_logs').run();
   db!.prepare('DELETE FROM users').run();
   db!.prepare('DELETE FROM api_keys').run();
