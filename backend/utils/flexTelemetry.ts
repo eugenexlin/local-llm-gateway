@@ -1,17 +1,26 @@
-import { getServers, ServerConfig } from "../config";
+import { getServers, selectModel, ServerConfig } from "../config";
 import { getModelInfo, ModelInfo } from "./serverHealth";
+import { getRequestOwner, resolveRequestForUser } from "./requestRegistry";
 import {
   FlexHistoryPoint,
   FlexInstanceInfo,
+  FlexJobStatusResponse,
+  FlexRawJob,
   FlexTelemetrySnapshot,
+  SanitizedFlexJob,
+  SanitizedFlexTelemetrySnapshot,
+  SanitizedOwnFlexJob,
 } from "../types/flexTelemetry";
 
 const POLL_INTERVAL_MS = 2000;
+const LIVE_JOB_STATUS_STALE_MS = 750;
 const DISCOVERY_INTERVAL_MS = 60000;
 const PROBE_COOLDOWN_MS = 60000;
 const HISTORY_MAX_POINTS = 256;
 const FETCH_TIMEOUT_MS = 4000;
 const PURGE_TIMEOUT_MS = 15000;
+const CANCEL_TIMEOUT_MS = 5000;
+const SWITCH_TIMEOUT_MS = 120000;
 
 export interface CandidateEndpoint {
   id: string;
@@ -19,6 +28,8 @@ export interface CandidateEndpoint {
   baseUrl: string;
   telemetryUrl: string;
   purgeUrl: string;
+  switchUrl: string;
+  jobsBaseUrl: string;
   hostPort: string;
   models: string[];
 }
@@ -34,6 +45,7 @@ interface TrackedInstance {
   serverState: string | null;
   activeModel: string | null;
   lastSeen: string | null;
+  lastPolledAtMs: number;
   lastError: string | null;
   latestSnapshot: FlexTelemetrySnapshot | null;
   history: FlexHistoryPoint[];
@@ -50,6 +62,8 @@ export function normalizeBaseUrl(rawUrl: string): {
   baseUrl: string;
   telemetryUrl: string;
   purgeUrl: string;
+  switchUrl: string;
+  jobsBaseUrl: string;
   hostPort: string;
 } | null {
   try {
@@ -61,6 +75,8 @@ export function normalizeBaseUrl(rawUrl: string): {
       baseUrl,
       telemetryUrl: `${v1Base}/telemetry`,
       purgeUrl: `${v1Base}/cache/purge`,
+      switchUrl: `${v1Base}/switch`,
+      jobsBaseUrl: `${v1Base}/jobs`,
       hostPort: parsed.host,
     };
   } catch {
@@ -90,6 +106,8 @@ export function buildCandidateEndpoints(
           baseUrl: normalized.baseUrl,
           telemetryUrl: normalized.telemetryUrl,
           purgeUrl: normalized.purgeUrl,
+          switchUrl: normalized.switchUrl,
+          jobsBaseUrl: normalized.jobsBaseUrl,
           hostPort: normalized.hostPort,
           models: [model.name],
         });
@@ -118,6 +136,54 @@ export function isValidFlexTelemetryPayload(
     typeof obj.queue_and_concurrency === "object" &&
     obj.queue_and_concurrency !== null
   );
+}
+
+export function sanitizeJobsForUser(
+  rawJobs: FlexRawJob[] | undefined,
+  userId: string | null | undefined,
+): SanitizedFlexJob[] {
+  if (!Array.isArray(rawJobs) || rawJobs.length === 0) {
+    return [];
+  }
+
+  return rawJobs.map((job, idx) => {
+    const queuePos = typeof job.queue_pos === "number" ? job.queue_pos : idx;
+    if (userId && typeof job.request_id === "string" && job.request_id.length > 0) {
+      const owner = getRequestOwner(job.request_id);
+      if (owner && owner.userId === userId) {
+        return {
+          queue_pos: queuePos,
+          is_mine: true,
+          cancellable: job.state !== "cancelling",
+          request_id: job.request_id,
+          kind: job.kind || owner.kind,
+          model: job.model || owner.model,
+          state: job.state || "queued",
+          elapsed_sec: typeof job.elapsed_sec === "number" ? job.elapsed_sec : 0,
+          api_key_name: owner.apiKeyName,
+          source: owner.source,
+        };
+      }
+    }
+
+    // Redact other users' or untracked jobs into anonymous queue-slot placeholders
+    return {
+      queue_pos: queuePos,
+      is_mine: false,
+      cancellable: false,
+      state: "busy",
+    };
+  });
+}
+
+export function sanitizeSnapshotForUser(
+  snapshot: FlexTelemetrySnapshot,
+  userId: string | null | undefined,
+): SanitizedFlexTelemetrySnapshot {
+  return {
+    ...snapshot,
+    jobs: sanitizeJobsForUser(snapshot.jobs, userId),
+  };
 }
 
 export function snapshotToHistoryPoint(
@@ -168,7 +234,9 @@ function classifyFromModelInfo(
 async function fetchTelemetryFromUrl(
   telemetryUrl: string,
   timeoutMs = FETCH_TIMEOUT_MS,
-): Promise<{ ok: true; snapshot: FlexTelemetrySnapshot } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; snapshot: FlexTelemetrySnapshot } | { ok: false; error: string }
+> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -184,7 +252,10 @@ async function fetchTelemetryFromUrl(
 
     const data: unknown = await response.json();
     if (!isValidFlexTelemetryPayload(data)) {
-      return { ok: false, error: "Invalid flex-rocm-inference telemetry payload" };
+      return {
+        ok: false,
+        error: "Invalid flex-rocm-inference telemetry payload",
+      };
     }
 
     return { ok: true, snapshot: data };
@@ -212,6 +283,7 @@ function ensureTracked(candidate: CandidateEndpoint): TrackedInstance {
     serverState: null,
     activeModel: null,
     lastSeen: null,
+    lastPolledAtMs: 0,
     lastError: null,
     latestSnapshot: null,
     history: [],
@@ -224,10 +296,12 @@ function recordSnapshot(
   instance: TrackedInstance,
   snapshot: FlexTelemetrySnapshot,
 ): void {
+  const now = Date.now();
   instance.online = true;
   instance.serverState = snapshot.server_state;
   instance.activeModel = snapshot.active_model?.id || null;
-  instance.lastSeen = new Date().toISOString();
+  instance.lastSeen = new Date(now).toISOString();
+  instance.lastPolledAtMs = now;
   instance.lastError = null;
   instance.latestSnapshot = snapshot;
 
@@ -266,6 +340,7 @@ function formatInstanceLabels(
       baseUrl: inst.candidate.baseUrl,
       telemetryUrl: inst.candidate.telemetryUrl,
       purgeUrl: inst.candidate.purgeUrl,
+      switchUrl: inst.candidate.switchUrl,
       models: inst.candidate.models,
       online: inst.online,
       serverState: inst.serverState,
@@ -283,7 +358,6 @@ export async function refreshFlexDiscovery(
   const modelInfo = getModelInfo();
   const now = Date.now();
 
-  // Remove any tracked instances no longer present in SERVERS config
   const candidateIds = new Set(candidates.map((c) => c.id));
   for (const existingId of trackedInstances.keys()) {
     if (!candidateIds.has(existingId)) {
@@ -310,13 +384,11 @@ export async function refreshFlexDiscovery(
         return;
       }
 
-      // Skip known non-flex servers (e.g. llama.cpp, vLLM) unless explicitly forced
       if (classification === "other" && !forceReprobe) {
         probeCache.set(candidate.id, { isFlex: false, probedAt: now });
         return;
       }
 
-      // Already confirmed as flex previously — keep tracked
       if (trackedInstances.has(candidate.id)) {
         ensureTracked(candidate);
         return;
@@ -356,9 +428,37 @@ export function getScannedEndpointCount(): number {
   return buildCandidateEndpoints(getServers()).length;
 }
 
-export function getLatestFlexTelemetry(id: string): {
+function findTrackedInstanceForModel(modelName: string): TrackedInstance | null {
+  if (!modelName) return null;
+  for (const inst of trackedInstances.values()) {
+    if (inst.candidate.models.includes(modelName)) {
+      return inst;
+    }
+  }
+  const match = selectModel(modelName);
+  if (match) {
+    const normalized = normalizeBaseUrl(match.model.url);
+    if (normalized) {
+      return trackedInstances.get(normalized.baseUrl) ?? null;
+    }
+  }
+  return null;
+}
+
+export function findFlexInstanceForModel(
+  modelName: string,
+): FlexInstanceInfo | null {
+  const tracked = findTrackedInstanceForModel(modelName);
+  if (!tracked) return null;
+  return getFlexInstances().find((i) => i.id === tracked.candidate.id) ?? null;
+}
+
+export function getLatestFlexTelemetry(
+  id: string,
+  userId?: string | null,
+): {
   instance: FlexInstanceInfo;
-  snapshot: FlexTelemetrySnapshot | null;
+  snapshot: SanitizedFlexTelemetrySnapshot | null;
 } | null {
   const tracked = trackedInstances.get(id);
   if (!tracked) return null;
@@ -366,13 +466,18 @@ export function getLatestFlexTelemetry(id: string): {
   if (!info) return null;
   return {
     instance: info,
-    snapshot: tracked.latestSnapshot,
+    snapshot: tracked.latestSnapshot
+      ? sanitizeSnapshotForUser(tracked.latestSnapshot, userId)
+      : null,
   };
 }
 
-export async function fetchLiveFlexTelemetry(id: string): Promise<{
+export async function fetchLiveFlexTelemetry(
+  id: string,
+  userId?: string | null,
+): Promise<{
   instance: FlexInstanceInfo;
-  snapshot: FlexTelemetrySnapshot | null;
+  snapshot: SanitizedFlexTelemetrySnapshot | null;
 } | null> {
   const tracked = trackedInstances.get(id);
   if (!tracked) return null;
@@ -382,10 +487,259 @@ export async function fetchLiveFlexTelemetry(id: string): Promise<{
     recordSnapshot(tracked, result.snapshot);
   } else {
     tracked.online = false;
+    tracked.lastPolledAtMs = Date.now();
     tracked.lastError = result.error;
   }
 
-  return getLatestFlexTelemetry(id);
+  return getLatestFlexTelemetry(id, userId);
+}
+
+export async function getFlexJobStatusForUser(options: {
+  userId: string;
+  instanceId?: string;
+  model?: string;
+  requestId?: string;
+}): Promise<FlexJobStatusResponse> {
+  const owner = options.requestId
+    ? resolveRequestForUser(options.userId, options.requestId)
+    : null;
+
+  let tracked: TrackedInstance | null = null;
+  if (options.instanceId) {
+    tracked = trackedInstances.get(options.instanceId) ?? null;
+  }
+  if (!tracked && options.model) {
+    tracked = findTrackedInstanceForModel(options.model);
+  }
+  if (!tracked && owner?.model) {
+    tracked = findTrackedInstanceForModel(owner.model);
+  }
+  if (!tracked && owner) {
+    for (const inst of trackedInstances.values()) {
+      if (
+        inst.latestSnapshot?.jobs?.some((j) => j.request_id === owner.requestId)
+      ) {
+        tracked = inst;
+        break;
+      }
+    }
+  }
+
+  if (!tracked) {
+    return {
+      instanceId: null,
+      instanceLabel: null,
+      online: false,
+      serverState: null,
+      activeModel: null,
+      activeModelType: null,
+      job: null,
+      queueLength: 0,
+      aheadCount: 0,
+      estimatedWaitSec: 0,
+      hotSwap: null,
+      imageGeneration: null,
+    };
+  }
+
+  if (Date.now() - tracked.lastPolledAtMs > LIVE_JOB_STATUS_STALE_MS) {
+    const result = await fetchTelemetryFromUrl(tracked.candidate.telemetryUrl);
+    if (result.ok) {
+      recordSnapshot(tracked, result.snapshot);
+    } else {
+      tracked.online = false;
+      tracked.lastPolledAtMs = Date.now();
+      tracked.lastError = result.error;
+    }
+  }
+
+  const info = getFlexInstances().find((i) => i.id === tracked!.candidate.id);
+  const raw = tracked.latestSnapshot;
+  const sanitizedJobs = raw ? sanitizeJobsForUser(raw.jobs, options.userId) : [];
+
+  let matchedJob: SanitizedOwnFlexJob | null = null;
+  if (owner) {
+    const found = sanitizedJobs.find(
+      (j): j is SanitizedOwnFlexJob =>
+        j.is_mine && j.request_id === owner.requestId,
+    );
+    matchedJob = found ?? null;
+  }
+
+  const queueLength = sanitizedJobs.length;
+  const aheadCount = matchedJob ? matchedJob.queue_pos : queueLength;
+
+  return {
+    instanceId: info?.id ?? tracked.candidate.id,
+    instanceLabel: info?.label ?? tracked.candidate.serverName,
+    online: tracked.online,
+    serverState: raw?.server_state ?? null,
+    activeModel: raw?.active_model?.id ?? null,
+    activeModelType: raw?.active_model?.type ?? null,
+    job: matchedJob,
+    queueLength,
+    aheadCount,
+    estimatedWaitSec: raw?.queue_and_concurrency?.estimated_wait_sec ?? 0,
+    hotSwap: raw?.hot_swap ?? null,
+    imageGeneration: raw?.image_generation ?? null,
+  };
+}
+
+export async function cancelFlexJobForUser(options: {
+  userId: string;
+  requestId: string;
+  instanceId?: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+}> {
+  const owner = resolveRequestForUser(options.userId, options.requestId);
+  if (!owner) {
+    // Do not reveal whether another user owns this request_id
+    return {
+      ok: false,
+      status: 404,
+      data: { error: "Job not found" },
+    };
+  }
+
+  let tracked: TrackedInstance | null = null;
+  if (options.instanceId) {
+    tracked = trackedInstances.get(options.instanceId) ?? null;
+  }
+  if (!tracked && owner.model) {
+    tracked = findTrackedInstanceForModel(owner.model);
+  }
+  if (!tracked) {
+    for (const inst of trackedInstances.values()) {
+      if (
+        inst.latestSnapshot?.jobs?.some((j) => j.request_id === owner.requestId)
+      ) {
+        tracked = inst;
+        break;
+      }
+    }
+  }
+
+  if (!tracked) {
+    return {
+      ok: false,
+      status: 404,
+      data: { error: "Target flex-rocm-inference instance not found" },
+    };
+  }
+
+  const cancelUrl = `${tracked.candidate.jobsBaseUrl}/${encodeURIComponent(owner.requestId)}/cancel`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CANCEL_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(cancelUrl, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    clearTimeout(timeoutId);
+
+    let data: Record<string, unknown> = {};
+    try {
+      data = (await response.json()) as Record<string, unknown>;
+    } catch {
+      data = { status: response.ok ? "cancelling" : "error" };
+    }
+
+    if (response.ok) {
+      const refreshed = await fetchTelemetryFromUrl(
+        tracked.candidate.telemetryUrl,
+      );
+      if (refreshed.ok) {
+        recordSnapshot(tracked, refreshed.snapshot);
+      }
+    }
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      data,
+    };
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const message =
+      err instanceof Error
+        ? err.name === "AbortError"
+          ? "Job cancel request timed out"
+          : err.message
+        : "Failed to contact flex-rocm-inference instance";
+    return {
+      ok: false,
+      status: 502,
+      data: { error: message },
+    };
+  }
+}
+
+export async function switchFlexModel(
+  id: string,
+  targetModel: string,
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+} | null> {
+  const tracked = trackedInstances.get(id);
+  if (!tracked) return null;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), SWITCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(tracked.candidate.switchUrl, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ model: targetModel }),
+    });
+    clearTimeout(timeoutId);
+
+    let data: Record<string, unknown> = {};
+    try {
+      data = (await response.json()) as Record<string, unknown>;
+    } catch {
+      data = { status: response.ok ? "success" : "error" };
+    }
+
+    if (response.ok) {
+      const refreshed = await fetchTelemetryFromUrl(
+        tracked.candidate.telemetryUrl,
+      );
+      if (refreshed.ok) {
+        recordSnapshot(tracked, refreshed.snapshot);
+      }
+    }
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      data,
+    };
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const message =
+      err instanceof Error
+        ? err.name === "AbortError"
+          ? "Model hot-swap request timed out"
+          : err.message
+        : "Failed to contact flex-rocm-inference instance";
+    return {
+      ok: false,
+      status: 502,
+      data: { error: message },
+    };
+  }
 }
 
 export function getFlexTelemetryHistory(
@@ -439,7 +793,6 @@ export async function purgeFlexCache(
     }
 
     if (response.ok) {
-      // Immediately refresh telemetry so freed KV cache is reflected right away
       const refreshed = await fetchTelemetryFromUrl(
         tracked.candidate.telemetryUrl,
       );
@@ -479,6 +832,7 @@ async function pollTrackedInstances(): Promise<void> {
           recordSnapshot(inst, result.snapshot);
         } else {
           inst.online = false;
+          inst.lastPolledAtMs = Date.now();
           inst.lastError = result.error;
         }
       }),
@@ -494,7 +848,6 @@ export function startFlexTelemetryPolling(): void {
   if (pollingActive) return;
   pollingActive = true;
 
-  // Give serverHealth a brief moment to populate ownedBy before initial probe
   setTimeout(() => {
     refreshFlexDiscovery(false)
       .catch(() => {})

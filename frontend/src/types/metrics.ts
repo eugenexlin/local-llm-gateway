@@ -117,6 +117,8 @@ export interface InsightsConfig {
 export interface ModelConfig {
   name: string;
   url: string;
+  type?: 'chat' | 'image' | string;
+  loras?: string[];
   contextLength?: number | null;
   provider?: string;
   ownedBy?: string;
@@ -134,6 +136,8 @@ export interface ModelHealthInfo {
   url: string;
   healthy: boolean;
   error?: string;
+  type?: 'chat' | 'image' | string;
+  loras?: string[];
   contextLength?: number | null;
   provider?: string;
   ownedBy?: string;

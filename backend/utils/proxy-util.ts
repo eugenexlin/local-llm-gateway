@@ -12,6 +12,22 @@ import {
   computeStreamTiming,
   StreamTimingState,
 } from "./stream-timing";
+import {
+  markRequestFinished,
+  mintGatewayRequestId,
+  registerRequest,
+  RequestKind,
+  RequestSource,
+} from "./requestRegistry";
+
+export interface ProxyRequestOptions {
+  gatewayRequestId?: string;
+  kind?: RequestKind;
+  userId?: string | null;
+  apiKeyName?: string | null;
+  source?: RequestSource;
+  serverName?: string;
+}
 
 interface StreamMetrics {
   statusCode: number | null;
@@ -101,11 +117,73 @@ function getHeaderValueIgnoreCase(
   return undefined;
 }
 
+export function extractMultipartField(
+  rawBody: Buffer,
+  contentType: string | undefined,
+  fieldName: string,
+): string | null {
+  if (!rawBody || rawBody.length === 0) return null;
+
+  let boundary: string | null = null;
+  if (contentType) {
+    const match = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+    if (match) {
+      boundary = (match[1] || match[2] || "").trim();
+    }
+  }
+
+  let delimBuf: Buffer;
+  if (boundary) {
+    delimBuf = Buffer.from(`--${boundary}`, "latin1");
+  } else {
+    // Fallback: inspect first line (--<boundary>\r\n)
+    const firstEol = rawBody.indexOf("\r\n");
+    if (firstEol <= 2 || rawBody[0] !== 0x2d || rawBody[1] !== 0x2d) {
+      return null;
+    }
+    delimBuf = rawBody.subarray(0, firstEol);
+  }
+
+  const headerSep = Buffer.from("\r\n\r\n", "latin1");
+  const nextDelimPrefix = Buffer.concat([Buffer.from("\r\n", "latin1"), delimBuf]);
+  const targetDisposition = `name="${fieldName}"`;
+
+  let pos = rawBody.indexOf(delimBuf, 0);
+  while (pos !== -1) {
+    pos += delimBuf.length;
+    if (pos + 2 <= rawBody.length && rawBody[pos] === 0x2d && rawBody[pos + 1] === 0x2d) {
+      break; // closing boundary --
+    }
+    if (pos + 2 <= rawBody.length && rawBody[pos] === 0x0d && rawBody[pos + 1] === 0x0a) {
+      pos += 2;
+    } else if (pos < rawBody.length && rawBody[pos] === 0x0a) {
+      pos += 1;
+    }
+
+    const hdrEnd = rawBody.indexOf(headerSep, pos);
+    if (hdrEnd === -1) break;
+
+    const partHeaders = rawBody.subarray(pos, hdrEnd).toString("latin1");
+    const dataStart = hdrEnd + 4;
+    const nextDelim = rawBody.indexOf(nextDelimPrefix, dataStart);
+    const dataEnd = nextDelim !== -1 ? nextDelim : rawBody.length;
+
+    if (partHeaders.includes(targetDisposition)) {
+      return rawBody.subarray(dataStart, dataEnd).toString("utf8").trim();
+    }
+
+    pos = nextDelim !== -1 ? nextDelim + 2 : -1;
+  }
+
+  return null;
+}
+
 export function buildUpstreamHeaders(
   reqHeaders: http.IncomingHttpHeaders | Record<string, any> | undefined,
   options: {
     apiKeyId?: string;
     payloadByteLength?: number;
+    gatewayRequestId?: string;
   } = {},
 ): http.OutgoingHttpHeaders {
   const upstreamHeaders: http.OutgoingHttpHeaders = {};
@@ -141,6 +219,10 @@ export function buildUpstreamHeaders(
         entry.length > 0 ? `${options.apiKeyId}:${entry}` : entry,
       );
     }
+  }
+
+  if (options.gatewayRequestId) {
+    upstreamHeaders["x-request-id"] = options.gatewayRequestId;
   }
 
   if (options.payloadByteLength !== undefined) {
@@ -247,13 +329,20 @@ export function proxyRequestToLlama(
   res: Response,
   reqHeaders: any,
   model: string = '',
+  proxyOptions?: ProxyRequestOptions,
 ): void {
-  const preparedBody = prepareUpstreamBody(body, apiKeyId);
-  const isStreamRequest = Boolean(
-    preparedBody &&
-      typeof preparedBody === "object" &&
-      preparedBody.stream === true,
-  );
+  const isRawBufferBody = Buffer.isBuffer(body);
+  const preparedBody = isRawBufferBody
+    ? body
+    : prepareUpstreamBody(body, apiKeyId);
+  const isStreamRequest =
+    !isRawBufferBody &&
+    Boolean(
+      preparedBody &&
+        typeof preparedBody === "object" &&
+        preparedBody.stream === true,
+    );
+  const isImageRequest = proxyOptions?.kind === "image";
 
   const upperMethod = method.toUpperCase();
   const hasBody =
@@ -261,10 +350,12 @@ export function proxyRequestToLlama(
     upperMethod !== "HEAD" &&
     preparedBody !== undefined &&
     preparedBody !== null;
-  const payload = hasBody
-    ? typeof preparedBody === "string"
-      ? preparedBody
-      : JSON.stringify(preparedBody)
+  const payload: Buffer | string | undefined = hasBody
+    ? isRawBufferBody
+      ? (preparedBody as Buffer)
+      : typeof preparedBody === "string"
+        ? preparedBody
+        : JSON.stringify(preparedBody)
     : undefined;
 
   const idempotencyKey = (getHeaderValueIgnoreCase(
@@ -292,14 +383,53 @@ export function proxyRequestToLlama(
   const url = new URL(fullUrl);
   const protocol = url.protocol === "https:" ? https : http;
 
-  const requestId = crypto.randomUUID();
+  const shouldTrackOwnership = Boolean(proxyOptions);
+  const gatewayRequestId = proxyOptions?.gatewayRequestId
+    ? proxyOptions.gatewayRequestId
+    : shouldTrackOwnership
+      ? mintGatewayRequestId()
+      : undefined;
+  const requestId = gatewayRequestId || crypto.randomUUID();
+
+  if (shouldTrackOwnership && gatewayRequestId) {
+    const incomingClientReqId = getHeaderValueIgnoreCase(
+      reqHeaders,
+      "x-request-id",
+    );
+    registerRequest({
+      requestId: gatewayRequestId,
+      clientRequestId: Array.isArray(incomingClientReqId)
+        ? incomingClientReqId[0]
+        : incomingClientReqId,
+      userId: proxyOptions?.userId ?? null,
+      apiKeyId: apiKeyId ?? null,
+      apiKeyName: proxyOptions?.apiKeyName ?? null,
+      source: proxyOptions?.source || "api",
+      kind: proxyOptions?.kind || "other",
+      model,
+      serverName: proxyOptions?.serverName || "",
+    });
+  }
+
   let upstreamRes: http.IncomingMessage | null = null;
   let clientAborted = false;
 
+  const finishTracking = () => {
+    activeRequests.delete(requestId);
+    if (shouldTrackOwnership && gatewayRequestId) {
+      markRequestFinished(gatewayRequestId);
+    }
+  };
+
   const upstreamHeaders = buildUpstreamHeaders(reqHeaders, {
     apiKeyId,
+    gatewayRequestId,
     payloadByteLength:
-      payload !== undefined ? Buffer.byteLength(payload) : undefined,
+      payload !== undefined
+        ? Buffer.isBuffer(payload)
+          ? payload.length
+          : Buffer.byteLength(payload)
+        : undefined,
   });
 
   const options: http.RequestOptions = {
@@ -382,7 +512,7 @@ export function proxyRequestToLlama(
     options,
     (response: http.IncomingMessage) => {
       if (clientAborted || res.destroyed) {
-        activeRequests.delete(requestId);
+        finishTracking();
         response.destroy();
         return;
       }
@@ -392,26 +522,49 @@ export function proxyRequestToLlama(
       metrics.statusCode = response.statusCode ?? null;
 
       if (!res.headersSent) {
+        if (gatewayRequestId) {
+          res.setHeader("X-Gateway-Request-ID", gatewayRequestId);
+        }
         applyUpstreamResponseHeaders(response, res, isStreamRequest);
       }
       response.pipe(res);
 
-      response.on("data", (chunk: Buffer) => {
-        metrics.chunks.push(chunk);
-        processStreamChunk(
-          metrics.timingState,
-          chunk.toString("utf8"),
-          Date.now(),
-        );
-      });
+      if (!isImageRequest) {
+        response.on("data", (chunk: Buffer) => {
+          metrics.chunks.push(chunk);
+          processStreamChunk(
+            metrics.timingState,
+            chunk.toString("utf8"),
+            Date.now(),
+          );
+        });
+      }
 
       response.on("end", () => {
-        activeRequests.delete(requestId);
+        finishTracking();
         if (clientAborted) {
           return;
         }
         const endTime = Date.now();
         const duration = endTime - metrics.startTime;
+
+        if (isImageRequest) {
+          const isSuccessStatus =
+            metrics.statusCode !== null &&
+            metrics.statusCode >= 200 &&
+            metrics.statusCode < 400;
+          logUsageOnce(duration, {
+            allowZeroTokenLog: isSuccessStatus,
+            incrementStats: isSuccessStatus,
+          });
+          if (process.env.SUPPRESS_CONSOLE !== "true") {
+            console.log(
+              `[${metrics.statusCode}] ${duration}ms | Image request | Model:${model}`,
+            );
+          }
+          return;
+        }
+
         flushStreamTiming(metrics.timingState, endTime);
 
         const tokenResult = extractTokensFromStream(metrics.chunks);
@@ -463,7 +616,7 @@ export function proxyRequestToLlama(
       });
 
       response.on("close", () => {
-        activeRequests.delete(requestId);
+        finishTracking();
         if (!response.complete && !clientAborted) {
           if (!res.writableEnded) {
             res.end();
@@ -477,7 +630,7 @@ export function proxyRequestToLlama(
   );
 
   upstreamReq.on("error", (error: Error) => {
-    activeRequests.delete(requestId);
+    finishTracking();
     metrics.error = error.message;
     const duration = Date.now() - metrics.startTime;
 
@@ -501,7 +654,7 @@ export function proxyRequestToLlama(
   });
 
   upstreamReq.on("timeout", () => {
-    activeRequests.delete(requestId);
+    finishTracking();
     if (process.env.SUPPRESS_CONSOLE !== "true") {
       console.error(
         `[TIMEOUT] Request ${requestId} timed out after ${config.upstreamTimeoutMs}ms`,
@@ -522,7 +675,7 @@ export function proxyRequestToLlama(
   res.on("close", () => {
     if (!res.writableEnded) {
       clientAborted = true;
-      activeRequests.delete(requestId);
+      finishTracking();
 
       const abortTime = Date.now();
       const duration = abortTime - metrics.startTime;

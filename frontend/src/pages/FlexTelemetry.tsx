@@ -36,6 +36,11 @@ import ViewModuleIcon from "@mui/icons-material/ViewModule";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import BoltIcon from "@mui/icons-material/Bolt";
 import DnsIcon from "@mui/icons-material/Dns";
+import QueueIcon from "@mui/icons-material/Queue";
+import CancelIcon from "@mui/icons-material/Cancel";
+import ImageIcon from "@mui/icons-material/Image";
+import SaveAltIcon from "@mui/icons-material/SaveAlt";
+import LockIcon from "@mui/icons-material/Lock";
 import GpuIcon from "../components/icons/GpuIcon";
 import RamIcon from "../components/icons/RamIcon";
 import SparklineChart from "../components/charts/SparklineChart";
@@ -45,6 +50,7 @@ import {
   FlexHistoryPoint,
   FlexInstanceInfo,
   FlexTelemetrySnapshot,
+  SanitizedOwnFlexJob,
 } from "../types/flexTelemetry";
 
 const spin = keyframes({
@@ -101,6 +107,40 @@ function getServerStateChipProps(state: string | null | undefined): {
     default:
       return { label: state || "Unknown", color: "default" };
   }
+}
+
+function getJobStateChipProps(state: string): {
+  label: string;
+  color: "info" | "warning" | "error" | "default";
+} {
+  switch (state.toLowerCase()) {
+    case "running":
+      return { label: "Running", color: "info" };
+    case "swapping":
+      return { label: "Swapping", color: "warning" };
+    case "cancelling":
+      return { label: "Cancelling", color: "error" };
+    case "queued":
+      return { label: "Queued", color: "default" };
+    default:
+      return { label: state, color: "default" };
+  }
+}
+
+const IMAGE_STAGES = [
+  { key: "encoding_text", label: "Text Encode" },
+  { key: "encoding_ref", label: "Ref Encode" },
+  { key: "denoising", label: "Denoise" },
+  { key: "decoding_vae", label: "VAE Decode" },
+];
+
+function matchImageStageIndex(stage: string): number {
+  const s = (stage || "").toLowerCase();
+  if (s.includes("text")) return 0;
+  if (s.includes("ref") || s.includes("image")) return 1;
+  if (s.includes("denois") || s.includes("dit") || s.includes("step")) return 2;
+  if (s.includes("vae") || s.includes("decod")) return 3;
+  return -1;
 }
 
 interface SectionCardProps {
@@ -284,6 +324,23 @@ const FlexTelemetry: React.FC = () => {
     message: string;
   } | null>(null);
 
+  // Per-job cancellation state
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [jobActionAlert, setJobActionAlert] = useState<{
+    severity: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  // Manual hot-swap dialog state
+  const [switchTargetModel, setSwitchTargetModel] = useState<string | null>(
+    null,
+  );
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const [switchResult, setSwitchResult] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
+
   // Sparkline history buffers
   const vramPctHistoryRef = useRef<{ timestamp: number; value: number }[]>([]);
   const kvVramPctHistoryRef = useRef<{ timestamp: number; value: number }[]>(
@@ -408,7 +465,9 @@ const FlexTelemetry: React.FC = () => {
           { credentials: "include", cache: "no-store" },
         );
         if (!latestRes.ok) {
-          throw new Error(`Failed to fetch telemetry (HTTP ${latestRes.status})`);
+          throw new Error(
+            `Failed to fetch telemetry (HTTP ${latestRes.status})`,
+          );
         }
         const payload: {
           instance: FlexInstanceInfo;
@@ -479,12 +538,10 @@ const FlexTelemetry: React.FC = () => {
     [fetchLatestAndDelta, stopPolling],
   );
 
-  // Initial instance discovery
   useEffect(() => {
     fetchInstances(false);
   }, [fetchInstances]);
 
-  // Seed history + start polling when selected instance changes
   useEffect(() => {
     if (!selectedId) {
       stopPolling();
@@ -528,7 +585,9 @@ const FlexTelemetry: React.FC = () => {
         }
         setError(null);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load telemetry");
+        setError(
+          err instanceof Error ? err.message : "Failed to load telemetry",
+        );
       } finally {
         setLoadingSnapshot(false);
         if (document.visibilityState === "visible") {
@@ -544,7 +603,6 @@ const FlexTelemetry: React.FC = () => {
     };
   }, [selectedId, pushHistoryPoints, startPolling, stopPolling]);
 
-  // Tab visibility pause/backfill
   const handleVisibilityChange = useCallback(async () => {
     if (document.visibilityState === "hidden") {
       stopPolling();
@@ -610,6 +668,85 @@ const FlexTelemetry: React.FC = () => {
     }
   };
 
+  const handleCancelJob = async (job: SanitizedOwnFlexJob) => {
+    if (!selectedId) return;
+    setCancellingJobId(job.request_id);
+    setJobActionAlert(null);
+    try {
+      const res = await fetch(
+        `/api/flex-telemetry/jobs/${encodeURIComponent(job.request_id)}/cancel`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: selectedId }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setJobActionAlert({
+          severity: "success",
+          message: `Cancellation requested for ${job.model} (${job.kind}).`,
+        });
+        await fetchLatestAndDelta(selectedId, true);
+      } else {
+        const errMsg =
+          data?.error?.message ||
+          (typeof data?.error === "string" ? data.error : null) ||
+          `Cancel failed (HTTP ${res.status})`;
+        setJobActionAlert({ severity: "error", message: errMsg });
+      }
+    } catch (err) {
+      setJobActionAlert({
+        severity: "error",
+        message: err instanceof Error ? err.message : "Cancel request failed",
+      });
+    } finally {
+      setCancellingJobId(null);
+    }
+  };
+
+  const handleConfirmSwitchModel = async () => {
+    if (!selectedId || !switchTargetModel) return;
+    setSwitchingModel(true);
+    setSwitchResult(null);
+    try {
+      const res = await fetch("/api/flex-telemetry/switch-model", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: selectedId, model: switchTargetModel }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setSwitchResult({
+          success: true,
+          message: `Loaded model ${data.active_model || switchTargetModel}.`,
+        });
+        await fetchLatestAndDelta(selectedId, true);
+      } else {
+        const errMsg =
+          data?.error?.message ||
+          (typeof data?.error === "string" ? data.error : null) ||
+          `Hot-swap failed (HTTP ${res.status})`;
+        setSwitchResult({ success: false, message: errMsg });
+      }
+    } catch (err) {
+      setSwitchResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Hot-swap request failed",
+      });
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const handleCloseSwitchDialog = () => {
+    if (switchingModel) return;
+    setSwitchTargetModel(null);
+    setSwitchResult(null);
+  };
+
   const handleConfirmPurgeCache = async () => {
     if (!selectedId) return;
     setPurging(true);
@@ -665,6 +802,11 @@ const FlexTelemetry: React.FC = () => {
   const activeInstance =
     selectedInstance || instances.find((i) => i.id === selectedId) || null;
   const stateChip = getServerStateChipProps(snapshot?.server_state);
+  const jobs = snapshot?.jobs || [];
+  const ownJobs = jobs.filter((j): j is SanitizedOwnFlexJob => j.is_mine);
+  const isImageActiveModel = snapshot?.active_model?.type === "image";
+  const imgProg = snapshot?.image_generation;
+  const showImageCard = Boolean(imgProg?.active || isImageActiveModel);
 
   return (
     <>
@@ -699,8 +841,9 @@ const FlexTelemetry: React.FC = () => {
             />
           </Box>
           <Typography variant="caption" color="text.secondary">
-            Polls the flex-rocm-inference telemetry endpoint directly. Auto-discovered
-            from SERVERS; non-flex backends (llama.cpp, vLLM) are skipped.
+            Polls the flex-rocm-inference telemetry endpoint directly.
+            Auto-discovered from SERVERS; non-flex backends (llama.cpp, vLLM)
+            are skipped.
           </Typography>
         </Box>
 
@@ -835,7 +978,14 @@ const FlexTelemetry: React.FC = () => {
           </FormControl>
 
           {activeInstance && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 1,
+                flexWrap: "wrap",
+              }}
+            >
               <Chip
                 size="small"
                 label={activeInstance.online ? stateChip.label : "Offline"}
@@ -860,14 +1010,12 @@ const FlexTelemetry: React.FC = () => {
         </Alert>
       )}
 
-      {/* Initial Loading State */}
       {loadingInstances && (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
           <CircularProgress />
         </Box>
       )}
 
-      {/* Empty Discovery State */}
       {!loadingInstances && instances.length === 0 && (
         <Card
           sx={{
@@ -910,7 +1058,6 @@ const FlexTelemetry: React.FC = () => {
         </Card>
       )}
 
-      {/* Active Instance Offline Warning */}
       {activeInstance && !activeInstance.online && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           Instance <strong>{activeInstance.label}</strong> is currently
@@ -920,7 +1067,6 @@ const FlexTelemetry: React.FC = () => {
         </Alert>
       )}
 
-      {/* Loading selected snapshot */}
       {!loadingInstances && selectedId && loadingSnapshot && !snapshot && (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
           <CircularProgress />
@@ -932,20 +1078,19 @@ const FlexTelemetry: React.FC = () => {
         <>
           {/* Hot-Swap Banner */}
           {snapshot.hot_swap?.in_progress && (
-            <Alert
-              severity="info"
-              icon={<SwapHorizIcon />}
-              sx={{ mb: 2 }}
-            >
+            <Alert severity="info" icon={<SwapHorizIcon />} sx={{ mb: 2 }}>
               <Box sx={{ width: "100%" }}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  Hot-Swap In Progress: {snapshot.hot_swap.source_model || "none"}{" "}
-                  -&gt; {snapshot.hot_swap.target_model} (
-                  {snapshot.hot_swap.phase})
+                  Hot-Swap In Progress:{" "}
+                  {snapshot.hot_swap.source_model || "none"} -&gt;{" "}
+                  {snapshot.hot_swap.target_model} ({snapshot.hot_swap.phase})
                 </Typography>
                 <LinearProgress
                   variant="determinate"
-                  value={Math.min(100, Math.max(0, snapshot.hot_swap.progress_percent))}
+                  value={Math.min(
+                    100,
+                    Math.max(0, snapshot.hot_swap.progress_percent),
+                  )}
                   sx={{ my: 1, height: 8, borderRadius: 4 }}
                 />
                 <Typography variant="caption" color="text.secondary">
@@ -974,7 +1119,7 @@ const FlexTelemetry: React.FC = () => {
           )}
 
           <Grid container spacing={2}>
-            {/* Active Model & Layer Placement */}
+            {/* Active Model & Runtime */}
             <Grid size={{ xs: 12 }}>
               <SectionCard
                 title="Active Model & Runtime"
@@ -986,6 +1131,11 @@ const FlexTelemetry: React.FC = () => {
                 icon={<LayersIcon />}
                 headerAction={
                   <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                    <Chip
+                      label={isImageActiveModel ? "Image (FLUX.2)" : "Chat LLM"}
+                      size="small"
+                      color={isImageActiveModel ? "secondary" : "primary"}
+                    />
                     <Chip
                       label={`Uptime ${formatUptime(snapshot.uptime_sec)}`}
                       size="small"
@@ -999,43 +1149,48 @@ const FlexTelemetry: React.FC = () => {
                         variant="outlined"
                       />
                     )}
-                    {snapshot.active_model.kv_cache_dtype && (
-                      <Chip
-                        label={`KV: ${snapshot.active_model.kv_cache_dtype}`}
-                        size="small"
-                        variant="outlined"
-                      />
+                    {!isImageActiveModel &&
+                      snapshot.active_model.kv_cache_dtype && (
+                        <Chip
+                          label={`KV: ${snapshot.active_model.kv_cache_dtype}`}
+                          size="small"
+                          variant="outlined"
+                        />
+                      )}
+                    {!isImageActiveModel && (
+                      <>
+                        <Chip
+                          label={
+                            snapshot.active_model.mtp_enabled
+                              ? "MTP Enabled"
+                              : snapshot.active_model.mtp_supported
+                                ? "MTP Supported (Off)"
+                                : "MTP Off"
+                          }
+                          size="small"
+                          color={
+                            snapshot.active_model.mtp_enabled
+                              ? "success"
+                              : "default"
+                          }
+                          variant="outlined"
+                        />
+                        <Chip
+                          label={
+                            snapshot.active_model.continuous_batching
+                              ? "Continuous Batching"
+                              : "Single-Stream"
+                          }
+                          size="small"
+                          color={
+                            snapshot.active_model.continuous_batching
+                              ? "info"
+                              : "default"
+                          }
+                          variant="outlined"
+                        />
+                      </>
                     )}
-                    <Chip
-                      label={
-                        snapshot.active_model.mtp_enabled
-                          ? "MTP Enabled"
-                          : snapshot.active_model.mtp_supported
-                            ? "MTP Supported (Off)"
-                            : "MTP Off"
-                      }
-                      size="small"
-                      color={
-                        snapshot.active_model.mtp_enabled
-                          ? "success"
-                          : "default"
-                      }
-                      variant="outlined"
-                    />
-                    <Chip
-                      label={
-                        snapshot.active_model.continuous_batching
-                          ? "Continuous Batching"
-                          : "Single-Stream"
-                      }
-                      size="small"
-                      color={
-                        snapshot.active_model.continuous_batching
-                          ? "info"
-                          : "default"
-                      }
-                      variant="outlined"
-                    />
                   </Box>
                 }
               >
@@ -1047,47 +1202,81 @@ const FlexTelemetry: React.FC = () => {
                     >
                       {snapshot.active_model.id || "No active model loaded"}
                     </Typography>
-                    <Box
-                      sx={{
-                        display: "flex",
-                        gap: 2,
-                        flexWrap: "wrap",
-                        mt: 1,
-                      }}
-                    >
-                      <Typography variant="body2" color="text.secondary">
-                        Max Context:{" "}
-                        <Box
-                          component="span"
-                          sx={{ fontWeight: 600, color: "text.primary" }}
-                        >
-                          {formatTokens(snapshot.active_model.max_seq_len)}
-                        </Box>
-                      </Typography>
-                      <Typography variant="body2" color="text.secondary">
-                        Cached Context:{" "}
-                        <Box
-                          component="span"
-                          sx={{ fontWeight: 600, color: "text.primary" }}
-                        >
-                          {formatTokens(
-                            snapshot.active_model.cached_context_tokens,
-                          )}{" "}
-                          tok
-                        </Box>
-                      </Typography>
-                      {snapshot.active_model.sliding_window > 0 && (
+                    {isImageActiveModel ? (
+                      <Box
+                        sx={{
+                          display: "flex",
+                          gap: 2,
+                          flexWrap: "wrap",
+                          mt: 1,
+                        }}
+                      >
                         <Typography variant="body2" color="text.secondary">
-                          Sliding Window:{" "}
+                          DiT Blocks:{" "}
                           <Box
                             component="span"
                             sx={{ fontWeight: 600, color: "text.primary" }}
                           >
-                            {formatTokens(snapshot.active_model.sliding_window)}
+                            {snapshot.active_model.total_layers}
                           </Box>
                         </Typography>
-                      )}
-                    </Box>
+                        <Typography variant="body2" color="text.secondary">
+                          Resident Weights:{" "}
+                          <Box
+                            component="span"
+                            sx={{ fontWeight: 600, color: "text.primary" }}
+                          >
+                            {formatMbToGb(
+                              snapshot.active_model.vram_weights_mb,
+                            )}
+                          </Box>
+                        </Typography>
+                      </Box>
+                    ) : (
+                      <Box
+                        sx={{
+                          display: "flex",
+                          gap: 2,
+                          flexWrap: "wrap",
+                          mt: 1,
+                        }}
+                      >
+                        <Typography variant="body2" color="text.secondary">
+                          Max Context:{" "}
+                          <Box
+                            component="span"
+                            sx={{ fontWeight: 600, color: "text.primary" }}
+                          >
+                            {formatTokens(snapshot.active_model.max_seq_len)}
+                          </Box>
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          Cached Context:{" "}
+                          <Box
+                            component="span"
+                            sx={{ fontWeight: 600, color: "text.primary" }}
+                          >
+                            {formatTokens(
+                              snapshot.active_model.cached_context_tokens,
+                            )}{" "}
+                            tok
+                          </Box>
+                        </Typography>
+                        {snapshot.active_model.sliding_window > 0 && (
+                          <Typography variant="body2" color="text.secondary">
+                            Sliding Window:{" "}
+                            <Box
+                              component="span"
+                              sx={{ fontWeight: 600, color: "text.primary" }}
+                            >
+                              {formatTokens(
+                                snapshot.active_model.sliding_window,
+                              )}
+                            </Box>
+                          </Typography>
+                        )}
+                      </Box>
+                    )}
                   </Grid>
 
                   <Grid size={{ xs: 12, md: 6 }}>
@@ -1099,34 +1288,396 @@ const FlexTelemetry: React.FC = () => {
                       }}
                     >
                       <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                        Layer Placement
+                        {isImageActiveModel
+                          ? "Diffusion Transformer Residency"
+                          : "Layer Placement"}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        {snapshot.active_model.vram_layers} VRAM /{" "}
-                        {snapshot.active_model.ram_layers} RAM (
-                        {snapshot.active_model.total_layers} total)
+                        {isImageActiveModel
+                          ? `${snapshot.active_model.total_layers} blocks resident in VRAM`
+                          : `${snapshot.active_model.vram_layers} VRAM / ${snapshot.active_model.ram_layers} RAM (${snapshot.active_model.total_layers} total)`}
                       </Typography>
                     </Box>
                     <StackedBreakdownBar
                       total={Math.max(1, snapshot.active_model.total_layers)}
                       height={12}
-                      segments={[
-                        {
-                          label: "VRAM Layers",
-                          value: snapshot.active_model.vram_layers,
-                          color: "#1976d2",
-                          displayValue: `${snapshot.active_model.vram_layers}`,
-                        },
-                        {
-                          label: "Host RAM Layers",
-                          value: snapshot.active_model.ram_layers,
-                          color: "#f57c00",
-                          displayValue: `${snapshot.active_model.ram_layers}`,
-                        },
-                      ]}
+                      segments={
+                        isImageActiveModel
+                          ? [
+                              {
+                                label: "VRAM DiT Blocks",
+                                value: snapshot.active_model.total_layers,
+                                color: "#7b1fa2",
+                                displayValue: `${snapshot.active_model.total_layers}`,
+                              },
+                            ]
+                          : [
+                              {
+                                label: "VRAM Layers",
+                                value: snapshot.active_model.vram_layers,
+                                color: "#1976d2",
+                                displayValue: `${snapshot.active_model.vram_layers}`,
+                              },
+                              {
+                                label: "Host RAM Layers",
+                                value: snapshot.active_model.ram_layers,
+                                color: "#f57c00",
+                                displayValue: `${snapshot.active_model.ram_layers}`,
+                              },
+                            ]
+                      }
                     />
                   </Grid>
                 </Grid>
+              </SectionCard>
+            </Grid>
+
+            {/* Live Image Generation / Denoise Progress Card */}
+            {showImageCard && imgProg && (
+              <Grid size={{ xs: 12 }}>
+                <SectionCard
+                  title="Image Generation Pipeline (FLUX.2)"
+                  subtitle={
+                    imgProg.active
+                      ? `Stage: ${imgProg.stage || "running"}`
+                      : "Loaded and ready for /v1/images/generations and /v1/images/edits"
+                  }
+                  icon={<ImageIcon />}
+                  headerAction={
+                    <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                      <Chip
+                        size="small"
+                        label={imgProg.active ? "Generating" : "Idle"}
+                        color={imgProg.active ? "info" : "success"}
+                      />
+                      {imgProg.width > 0 && imgProg.height > 0 && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={`${imgProg.width} x ${imgProg.height}`}
+                          sx={{ fontFamily: "monospace" }}
+                        />
+                      )}
+                    </Box>
+                  }
+                >
+                  {imgProg.active ? (
+                    <Box
+                      sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}
+                    >
+                      {/* Stage chips */}
+                      <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                        {(() => {
+                          const activeStageIdx = matchImageStageIndex(
+                            imgProg.stage,
+                          );
+                          return IMAGE_STAGES.map((st, idx) => {
+                            const isCurrent = idx === activeStageIdx;
+                            const isCompleted =
+                              activeStageIdx > -1 && idx < activeStageIdx;
+                            return (
+                              <Chip
+                                key={st.key}
+                                size="small"
+                                label={st.label}
+                                color={
+                                  isCurrent
+                                    ? "primary"
+                                    : isCompleted
+                                      ? "success"
+                                      : "default"
+                                }
+                                variant={
+                                  isCurrent || isCompleted
+                                    ? "filled"
+                                    : "outlined"
+                                }
+                              />
+                            );
+                          });
+                        })()}
+                      </Box>
+
+                      {/* Denoise progress bar */}
+                      {imgProg.total_steps > 0 ? (
+                        <Box>
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              mb: 0.5,
+                            }}
+                          >
+                            <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                              Denoising Step {imgProg.current_step} /{" "}
+                              {imgProg.total_steps}
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 600 }}
+                            >
+                              {(
+                                (imgProg.current_step / imgProg.total_steps) *
+                                100
+                              ).toFixed(1)}
+                              %
+                            </Typography>
+                          </Box>
+                          <LinearProgress
+                            variant="determinate"
+                            value={Math.min(
+                              100,
+                              Math.max(
+                                0,
+                                (imgProg.current_step / imgProg.total_steps) *
+                                  100,
+                              ),
+                            )}
+                            sx={{ height: 10, borderRadius: 5 }}
+                          />
+                        </Box>
+                      ) : (
+                        <Box>
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ display: "block", mb: 0.5 }}
+                          >
+                            Running stage: {imgProg.stage || "preparing"}...
+                          </Typography>
+                          <LinearProgress sx={{ height: 8, borderRadius: 4 }} />
+                        </Box>
+                      )}
+                    </Box>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      FLUX.2 image model is resident in VRAM with no active
+                      generation job. Any parked LLM KV caches remain preserved
+                      in Host RAM / SSD for fast swap-back.
+                    </Typography>
+                  )}
+                </SectionCard>
+              </Grid>
+            )}
+
+            {/* Privacy-Safe Task Queue Card */}
+            <Grid size={{ xs: 12 }}>
+              <SectionCard
+                title="Task Queue & Your Jobs"
+                subtitle="Privacy-filtered FIFO queue — only tasks under your account and API keys show details"
+                icon={<QueueIcon />}
+                headerAction={
+                  <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                    <Chip
+                      size="small"
+                      label={`Queue: ${jobs.length}`}
+                      color={jobs.length > 0 ? "info" : "default"}
+                      variant="outlined"
+                    />
+                    <Chip
+                      size="small"
+                      label={`Yours: ${ownJobs.length}`}
+                      color={ownJobs.length > 0 ? "primary" : "default"}
+                    />
+                    {snapshot.queue_and_concurrency.estimated_wait_sec > 0 && (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={`Est. Wait: ${snapshot.queue_and_concurrency.estimated_wait_sec.toFixed(1)}s`}
+                      />
+                    )}
+                  </Box>
+                }
+              >
+                {jobActionAlert && (
+                  <Alert
+                    severity={jobActionAlert.severity}
+                    onClose={() => setJobActionAlert(null)}
+                    sx={{ mb: 1.5 }}
+                  >
+                    {jobActionAlert.message}
+                  </Alert>
+                )}
+
+                {jobs.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    No active or queued jobs on this instance.
+                  </Typography>
+                ) : (
+                  <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                    {ownJobs.length > 0 && (
+                      <Typography
+                        variant="caption"
+                        color="primary.main"
+                        sx={{ fontWeight: 600 }}
+                      >
+                        Your earliest task is at position #
+                        {ownJobs[0].queue_pos + 1} of {jobs.length}
+                        {ownJobs[0].queue_pos > 0
+                          ? ` (${ownJobs[0].queue_pos} task${ownJobs[0].queue_pos === 1 ? "" : "s"} ahead)`
+                          : " (front of queue)"}
+                      </Typography>
+                    )}
+
+                    {jobs.map((job) => {
+                      if (!job.is_mine) {
+                        return (
+                          <Box
+                            key={`other-${job.queue_pos}`}
+                            sx={{
+                              p: 1.25,
+                              borderRadius: 1,
+                              bgcolor: "action.hover",
+                              border: "1px dashed",
+                              borderColor: "divider",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 1,
+                            }}
+                          >
+                            <Box
+                              sx={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 1,
+                              }}
+                            >
+                              <Chip
+                                size="small"
+                                label={`#${job.queue_pos + 1}`}
+                                sx={{
+                                  height: 22,
+                                  fontFamily: "monospace",
+                                  fontWeight: 600,
+                                }}
+                              />
+                              <LockIcon
+                                sx={{ fontSize: 15, color: "text.disabled" }}
+                              />
+                              <Typography
+                                variant="body2"
+                                color="text.secondary"
+                              >
+                                Occupied queue slot (another request)
+                              </Typography>
+                            </Box>
+                            <Chip
+                              size="small"
+                              label="Busy"
+                              variant="outlined"
+                              sx={{ height: 20, fontSize: "0.68rem" }}
+                            />
+                          </Box>
+                        );
+                      }
+
+                      const stProps = getJobStateChipProps(job.state);
+                      const isCancelling =
+                        cancellingJobId === job.request_id ||
+                        !job.cancellable;
+
+                      return (
+                        <Box
+                          key={job.request_id}
+                          sx={{
+                            p: 1.5,
+                            borderRadius: 1,
+                            bgcolor: "action.selected",
+                            border: "1px solid",
+                            borderColor: "primary.main",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 1.5,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 1,
+                              flexWrap: "wrap",
+                              minWidth: 0,
+                              flex: 1,
+                            }}
+                          >
+                            <Chip
+                              size="small"
+                              color="primary"
+                              label={`#${job.queue_pos + 1}`}
+                              sx={{
+                                height: 22,
+                                fontFamily: "monospace",
+                                fontWeight: 700,
+                              }}
+                            />
+                            <Chip
+                              size="small"
+                              label={stProps.label}
+                              color={stProps.color}
+                              sx={{ height: 22, fontWeight: 600 }}
+                            />
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              label={job.kind === "image" ? "Image" : "Chat"}
+                              sx={{ height: 22 }}
+                            />
+                            <Typography
+                              variant="body2"
+                              sx={{ fontWeight: 600 }}
+                              noWrap
+                            >
+                              {job.model}
+                            </Typography>
+                            {job.api_key_name && (
+                              <Chip
+                                size="small"
+                                variant="outlined"
+                                label={`Key: ${job.api_key_name}`}
+                                sx={{ height: 20, fontSize: "0.68rem" }}
+                              />
+                            )}
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              label={job.source === "web" ? "Web UI" : "API"}
+                              sx={{ height: 20, fontSize: "0.68rem" }}
+                            />
+                          </Box>
+
+                          <Box
+                            sx={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 1.5,
+                            }}
+                          >
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ fontFamily: "monospace" }}
+                            >
+                              {job.elapsed_sec.toFixed(1)}s
+                            </Typography>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="error"
+                              startIcon={<CancelIcon fontSize="small" />}
+                              disabled={isCancelling}
+                              onClick={() => handleCancelJob(job)}
+                            >
+                              {isCancelling ? "Cancelling..." : "Cancel"}
+                            </Button>
+                          </Box>
+                        </Box>
+                      );
+                    })}
+                  </Box>
+                )}
               </SectionCard>
             </Grid>
 
@@ -1199,7 +1750,6 @@ const FlexTelemetry: React.FC = () => {
                   ]}
                 />
 
-                {/* Sparklines for VRAM & KV Cache % */}
                 <Grid container spacing={2} sx={{ mt: 1.5 }}>
                   <Grid size={{ xs: 12, md: 6 }}>
                     <Typography
@@ -1233,7 +1783,6 @@ const FlexTelemetry: React.FC = () => {
                   </Grid>
                 </Grid>
 
-                {/* Per-GPU Breakdown */}
                 {snapshot.storage_tiers.tier1_vram.gpus &&
                   snapshot.storage_tiers.tier1_vram.gpus.length > 0 && (
                     <>
@@ -1242,8 +1791,8 @@ const FlexTelemetry: React.FC = () => {
                         variant="subtitle2"
                         sx={{ fontWeight: 600, mb: 1.5 }}
                       >
-                        Per-GPU VRAM ({snapshot.storage_tiers.tier1_vram.gpus.length}{" "}
-                        device
+                        Per-GPU VRAM (
+                        {snapshot.storage_tiers.tier1_vram.gpus.length} device
                         {snapshot.storage_tiers.tier1_vram.gpus.length === 1
                           ? ""
                           : "s"}
@@ -1389,41 +1938,66 @@ const FlexTelemetry: React.FC = () => {
               >
                 {(() => {
                   const ram = snapshot.storage_tiers.tier2_host_ram;
+                  const hasSplitKv =
+                    ram.active_kv_cache_mb !== undefined ||
+                    ram.parked_kv_cache_mb !== undefined;
+                  const activeKv = ram.active_kv_cache_mb ?? ram.kv_cache_mb;
+                  const parkedKv = ram.parked_kv_cache_mb ?? 0;
                   const otherUsed = Math.max(
                     0,
                     ram.used_mb - ram.weights_mb - ram.kv_cache_mb,
                   );
-                  return (
-                    <>
-                      <StackedBreakdownBar
-                        total={ram.total_mb}
-                        height={14}
-                        segments={[
+
+                  const segments: StackedSegment[] = [
+                    {
+                      label: "Weights",
+                      value: ram.weights_mb,
+                      color: "#1976d2",
+                      displayValue: formatMbToGb(ram.weights_mb),
+                    },
+                    ...(hasSplitKv
+                      ? [
                           {
-                            label: "Weights",
-                            value: ram.weights_mb,
-                            color: "#1976d2",
-                            displayValue: formatMbToGb(ram.weights_mb),
+                            label: "Active KV",
+                            value: activeKv,
+                            color: "#7b1fa2",
+                            displayValue: formatMbToGb(activeKv),
                           },
+                          {
+                            label: "Parked KV",
+                            value: parkedKv,
+                            color: "#00897b",
+                            displayValue: formatMbToGb(parkedKv),
+                          },
+                        ]
+                      : [
                           {
                             label: "KV Cache",
                             value: ram.kv_cache_mb,
                             color: "#7b1fa2",
                             displayValue: formatMbToGb(ram.kv_cache_mb),
                           },
-                          {
-                            label: "System / Other",
-                            value: otherUsed,
-                            color: "#f57c00",
-                            displayValue: formatMbToGb(otherUsed),
-                          },
-                          {
-                            label: "Usable Free",
-                            value: ram.usable_free_mb,
-                            color: "rgba(158, 158, 158, 0.25)",
-                            displayValue: formatMbToGb(ram.usable_free_mb),
-                          },
-                        ]}
+                        ]),
+                    {
+                      label: "System / Other",
+                      value: otherUsed,
+                      color: "#f57c00",
+                      displayValue: formatMbToGb(otherUsed),
+                    },
+                    {
+                      label: "Usable Free",
+                      value: ram.usable_free_mb,
+                      color: "rgba(158, 158, 158, 0.25)",
+                      displayValue: formatMbToGb(ram.usable_free_mb),
+                    },
+                  ];
+
+                  return (
+                    <>
+                      <StackedBreakdownBar
+                        total={ram.total_mb}
+                        height={14}
+                        segments={segments}
                       />
                       <Box sx={{ mt: 2 }}>
                         <Typography
@@ -1481,7 +2055,13 @@ const FlexTelemetry: React.FC = () => {
                       : 0;
 
                   return (
-                    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    <Box
+                      sx={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                      }}
+                    >
                       <Box>
                         <Box
                           sx={{
@@ -1493,7 +2073,10 @@ const FlexTelemetry: React.FC = () => {
                           <Typography variant="body2" sx={{ fontWeight: 500 }}>
                             SSD KV Cache Usage
                           </Typography>
-                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                          <Typography
+                            variant="caption"
+                            sx={{ fontWeight: 600 }}
+                          >
                             {formatMbToGb(ssd.cache_used_mb)} /{" "}
                             {ssd.max_cache_gb.toFixed(1)} GB cap (
                             {cachePct.toFixed(1)}%)
@@ -1512,6 +2095,16 @@ const FlexTelemetry: React.FC = () => {
                             },
                           }}
                         />
+                        {(ssd.parked_cache_mb ?? 0) > 0 && (
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ display: "block", mt: 0.5 }}
+                          >
+                            Includes {formatMbToGb(ssd.parked_cache_mb || 0)}{" "}
+                            parked across model swaps
+                          </Typography>
+                        )}
                       </Box>
 
                       <Box>
@@ -1575,6 +2168,163 @@ const FlexTelemetry: React.FC = () => {
               </SectionCard>
             </Grid>
 
+            {/* Parked KV Caches (Cross-Swap Persistence) */}
+            <Grid size={{ xs: 12 }}>
+              <SectionCard
+                title="Parked KV Caches (Cross-Swap)"
+                subtitle="Preserved LLM sessions parked in Host RAM / SSD during model hot-swaps"
+                icon={<SaveAltIcon />}
+                headerAction={
+                  snapshot.parked_kv_caches &&
+                  snapshot.parked_kv_caches.total_sessions > 0 ? (
+                    <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                      <Chip
+                        size="small"
+                        color="info"
+                        label={`${snapshot.parked_kv_caches.total_sessions} session${snapshot.parked_kv_caches.total_sessions === 1 ? "" : "s"}`}
+                      />
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={`${formatTokens(snapshot.parked_kv_caches.total_tokens)} tok`}
+                      />
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={`${formatMbToGb(snapshot.parked_kv_caches.total_ram_mb)} RAM`}
+                      />
+                      {snapshot.parked_kv_caches.total_ssd_mb > 0 && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          color="warning"
+                          label={`${formatMbToGb(snapshot.parked_kv_caches.total_ssd_mb)} SSD`}
+                        />
+                      )}
+                    </Box>
+                  ) : (
+                    <Chip size="small" label="None Parked" variant="outlined" />
+                  )
+                }
+              >
+                {!snapshot.parked_kv_caches ||
+                snapshot.parked_kv_caches.models.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    No parked KV caches. When hot-swapping between an LLM and
+                    another model (such as FLUX.2), outgoing LLM session caches
+                    are parked here for instant prefix-hit restore on swap-back.
+                  </Typography>
+                ) : (
+                  <Grid container spacing={1.5}>
+                    {snapshot.parked_kv_caches.models.map((pm) => (
+                      <Grid key={pm.model_id} size={{ xs: 12, md: 6 }}>
+                        <Box
+                          sx={{
+                            p: 1.5,
+                            borderRadius: 1,
+                            bgcolor: "action.hover",
+                            border: "1px solid",
+                            borderColor: "divider",
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 1,
+                              mb: 0.75,
+                            }}
+                          >
+                            <Typography
+                              variant="body2"
+                              sx={{ fontWeight: 600 }}
+                              noWrap
+                            >
+                              {pm.model_id}
+                            </Typography>
+                            <Chip
+                              size="small"
+                              label={pm.architecture}
+                              variant="outlined"
+                              sx={{ height: 20, fontSize: "0.68rem" }}
+                            />
+                          </Box>
+                          <Box
+                            sx={{
+                              display: "flex",
+                              gap: 2,
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
+                              Sessions:{" "}
+                              <Box
+                                component="span"
+                                sx={{ fontWeight: 600, color: "text.primary" }}
+                              >
+                                {pm.sessions}
+                              </Box>
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
+                              Tokens:{" "}
+                              <Box
+                                component="span"
+                                sx={{ fontWeight: 600, color: "text.primary" }}
+                              >
+                                {formatTokens(pm.cached_tokens)}
+                              </Box>
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
+                              RAM:{" "}
+                              <Box
+                                component="span"
+                                sx={{ fontWeight: 600, color: "text.primary" }}
+                              >
+                                {formatMbToGb(pm.ram_mb)}
+                              </Box>
+                            </Typography>
+                            {pm.ssd_mb > 0 && (
+                              <Typography
+                                variant="caption"
+                                color="text.secondary"
+                              >
+                                SSD:{" "}
+                                <Box
+                                  component="span"
+                                  sx={{
+                                    fontWeight: 600,
+                                    color: "warning.main",
+                                  }}
+                                >
+                                  {formatMbToGb(pm.ssd_mb)}
+                                </Box>
+                              </Typography>
+                            )}
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
+                              Parked: {formatUptime(pm.parked_sec)} ago
+                            </Typography>
+                          </Box>
+                        </Box>
+                      </Grid>
+                    ))}
+                  </Grid>
+                )}
+              </SectionCard>
+            </Grid>
+
             {/* Batching, Slots & Queue */}
             <Grid size={{ xs: 12, md: 6 }}>
               <SectionCard
@@ -1589,7 +2339,6 @@ const FlexTelemetry: React.FC = () => {
                   />
                 }
               >
-                {/* Visual Slot Blocks */}
                 <Box sx={{ mb: 2 }}>
                   <Box
                     sx={{
@@ -1609,7 +2358,10 @@ const FlexTelemetry: React.FC = () => {
                   </Box>
                   <Box sx={{ display: "flex", gap: 0.75, flexWrap: "wrap" }}>
                     {Array.from({
-                      length: Math.min(32, Math.max(1, snapshot.batching.max_slots)),
+                      length: Math.min(
+                        32,
+                        Math.max(1, snapshot.batching.max_slots),
+                      ),
                     }).map((_, idx) => {
                       const isActive = idx < snapshot.batching.active_slots;
                       const isCached =
@@ -1653,7 +2405,6 @@ const FlexTelemetry: React.FC = () => {
                   </Box>
                 </Box>
 
-                {/* KV Cache Pressure Bars */}
                 <Box sx={{ mb: 2 }}>
                   <Box
                     sx={{
@@ -2016,23 +2767,88 @@ const FlexTelemetry: React.FC = () => {
                   <Box
                     sx={{ display: "flex", flexDirection: "column", gap: 1 }}
                   >
-                    {snapshot.registered_models.map((m) => (
-                      <Box
-                        key={m.id}
-                        sx={{
-                          p: 1.25,
-                          borderRadius: 1,
-                          bgcolor: "action.hover",
-                          border: "1px solid",
-                          borderColor: m.is_active ? "primary.main" : "divider",
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 1,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                    {snapshot.registered_models.map((m) => {
+                      const isImg = m.type === "image";
+                      const parkedSessions = m.parked_sessions ?? 0;
+                      return (
+                        <Box
+                          key={m.id}
+                          sx={{
+                            p: 1.25,
+                            borderRadius: 1,
+                            bgcolor: "action.hover",
+                            border: "1px solid",
+                            borderColor: m.is_active
+                              ? "primary.main"
+                              : "divider",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 1,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <Box sx={{ minWidth: 0, flex: 1 }}>
+                            <Box
+                              sx={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 0.75,
+                                flexWrap: "wrap",
+                              }}
+                            >
+                              <Box
+                                sx={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: "50%",
+                                  bgcolor: m.is_active ? "#4caf50" : "#9e9e9e",
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <Typography
+                                variant="body2"
+                                sx={{ fontWeight: 600 }}
+                                noWrap
+                              >
+                                {m.id}
+                              </Typography>
+                              {m.type && (
+                                <Chip
+                                  label={isImg ? "Image" : "Chat"}
+                                  size="small"
+                                  color={isImg ? "secondary" : "primary"}
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: "0.65rem" }}
+                                />
+                              )}
+                              {parkedSessions > 0 && (
+                                <Chip
+                                  label={`${parkedSessions} parked (${formatMbToGb(m.parked_kv_ram_mb || 0)} RAM)`}
+                                  size="small"
+                                  color="info"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: "0.65rem" }}
+                                />
+                              )}
+                            </Box>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{
+                                display: "block",
+                                fontFamily: "monospace",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              noWrap
+                              title={m.path}
+                            >
+                              {m.architecture} | {m.format} |{" "}
+                              {formatMbToGb(m.size_mb)}
+                            </Typography>
+                          </Box>
+
                           <Box
                             sx={{
                               display: "flex",
@@ -2040,48 +2856,39 @@ const FlexTelemetry: React.FC = () => {
                               gap: 1,
                             }}
                           >
-                            <Box
-                              sx={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: "50%",
-                                bgcolor: m.is_active ? "#4caf50" : "#9e9e9e",
-                                flexShrink: 0,
-                              }}
+                            <Chip
+                              label={
+                                m.is_active ? "Loaded" : m.status || "Standby"
+                              }
+                              size="small"
+                              color={m.is_active ? "success" : "default"}
+                              variant={m.is_active ? "filled" : "outlined"}
+                              sx={{ height: 20, fontSize: "0.68rem" }}
                             />
-                            <Typography
-                              variant="body2"
-                              sx={{ fontWeight: 600 }}
-                              noWrap
-                            >
-                              {m.id}
-                            </Typography>
+                            {!m.is_active && activeInstance?.online && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<SwapHorizIcon fontSize="small" />}
+                                disabled={snapshot.hot_swap?.in_progress}
+                                onClick={() => {
+                                  setSwitchResult(null);
+                                  setSwitchTargetModel(m.id);
+                                }}
+                                sx={{
+                                  minWidth: 0,
+                                  py: 0.25,
+                                  px: 1,
+                                  fontSize: "0.7rem",
+                                }}
+                              >
+                                Load
+                              </Button>
+                            )}
                           </Box>
-                          <Typography
-                            variant="caption"
-                            color="text.secondary"
-                            sx={{
-                              display: "block",
-                              fontFamily: "monospace",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                            }}
-                            noWrap
-                            title={m.path}
-                          >
-                            {m.architecture} | {m.format} |{" "}
-                            {formatMbToGb(m.size_mb)}
-                          </Typography>
                         </Box>
-                        <Chip
-                          label={m.is_active ? "Loaded" : m.status || "Standby"}
-                          size="small"
-                          color={m.is_active ? "success" : "default"}
-                          variant={m.is_active ? "filled" : "outlined"}
-                          sx={{ height: 20, fontSize: "0.68rem" }}
-                        />
-                      </Box>
-                    ))}
+                      );
+                    })}
                   </Box>
                 )}
               </SectionCard>
@@ -2089,6 +2896,50 @@ const FlexTelemetry: React.FC = () => {
           </Grid>
         </>
       )}
+
+      {/* Manual Hot-Swap Confirmation Dialog */}
+      <Dialog
+        open={Boolean(switchTargetModel)}
+        onClose={handleCloseSwitchDialog}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Hot-Swap Active Model?</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ mb: 1.5 }}>
+            Switch <strong>{activeInstance?.label}</strong> from{" "}
+            <strong>{snapshot?.active_model?.id || "none"}</strong> to{" "}
+            <strong>{switchTargetModel}</strong>? Active LLM KV caches will be
+            parked in Host RAM / SSD while the target model loads.
+          </DialogContentText>
+          {switchResult && (
+            <Alert
+              severity={switchResult.success ? "success" : "error"}
+              sx={{ mt: 1 }}
+            >
+              {switchResult.message}
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 2, pb: 2 }}>
+          <Button
+            onClick={handleCloseSwitchDialog}
+            variant="outlined"
+            disabled={switchingModel}
+          >
+            {switchResult?.success ? "Close" : "Cancel"}
+          </Button>
+          {!switchResult?.success && (
+            <Button
+              onClick={handleConfirmSwitchModel}
+              variant="contained"
+              disabled={switchingModel}
+            >
+              {switchingModel ? "Swapping..." : "Confirm Swap"}
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
 
       {/* Emergency Purge KV Cache Confirmation Dialog */}
       <Dialog
@@ -2110,9 +2961,9 @@ const FlexTelemetry: React.FC = () => {
             <Box component="code" sx={{ fontFamily: "monospace" }}>
               {"{\"all\":true}"}
             </Box>
-            , immediately resetting all cached KV/prefix state on this
-            flex-rocm-inference instance. Subsequent requests will re-prefill
-            from scratch.
+            , immediately resetting all active and parked KV/prefix caches on
+            this flex-rocm-inference instance. Subsequent requests will
+            re-prefill from scratch.
           </DialogContentText>
           {snapshot && (
             <Typography

@@ -3,6 +3,7 @@ import database from '../database';
 import { selectModel } from '../config';
 import { proxyRequestToLlama } from '../utils/proxy-util';
 import { requireAuth, SessionRequest } from '../middleware/auth';
+import { mintGatewayRequestId } from '../utils/requestRegistry';
 
 const router = express.Router();
 
@@ -41,13 +42,21 @@ router.post('/completions', requireAuth, (req: SessionRequest, res: Response) =>
     }
 
     const fullUrl = `${match.model.url}/chat/completions`;
+    const gatewayRequestId = mintGatewayRequestId();
 
     if (process.env.SUPPRESS_CONSOLE !== 'true') {
-      console.log(`[SERVER:${match.server.name}] [KEY:${key_id}] ${req.method} ${fullUrl}`);
+      console.log(`[SERVER:${match.server.name}] [KEY:${key_id}] [REQ:${gatewayRequestId}] ${req.method} ${fullUrl}`);
     }
 
     delete req.body.key_id
-    proxyRequestToLlama(fullUrl, req.body, key_id, req.method, res, req.headers, modelName);
+    proxyRequestToLlama(fullUrl, req.body, key_id, req.method, res, req.headers, modelName || match.model.name, {
+      gatewayRequestId,
+      kind: 'chat',
+      userId: userId ?? null,
+      apiKeyName: keyData.name ?? null,
+      source: 'web',
+      serverName: match.server.name,
+    });
   } catch (error) {
     console.error('Chat completions error:', error);
     if (!res.headersSent) {

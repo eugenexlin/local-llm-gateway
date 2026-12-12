@@ -1,0 +1,467 @@
+import React from "react";
+import {
+  Box,
+  Button,
+  Chip,
+  LinearProgress,
+  Paper,
+  Typography,
+} from "@mui/material";
+import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
+import QueueIcon from "@mui/icons-material/Queue";
+import ImageIcon from "@mui/icons-material/Image";
+import HourglassTopIcon from "@mui/icons-material/HourglassTop";
+import CancelIcon from "@mui/icons-material/Cancel";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import { FlexJobStatusResponse } from "../../types/flexTelemetry";
+
+export interface LiveJobStatusBannerProps {
+  status: FlexJobStatusResponse | null;
+  targetModel: string;
+  active: boolean;
+  hasFirstToken?: boolean;
+  kind?: "chat" | "image";
+  denoiseEtaSec?: number | null;
+  denoiseSecPerStep?: number | null;
+  needsHotSwap?: boolean;
+  onCancel?: () => void;
+  cancelling?: boolean;
+}
+
+const IMAGE_STAGES = [
+  { key: "text", label: "Text Encode" },
+  { key: "ref", label: "Ref Encode" },
+  { key: "denoise", label: "Denoise" },
+  { key: "vae", label: "VAE Decode" },
+];
+
+function matchImageStageIndex(stage: string): number {
+  const s = (stage || "").toLowerCase();
+  if (s.includes("text")) return 0;
+  if (s.includes("ref") || s.includes("image")) return 1;
+  if (s.includes("denois") || s.includes("dit") || s.includes("step")) return 2;
+  if (s.includes("vae") || s.includes("decod")) return 3;
+  return -1;
+}
+
+function formatBytesToGb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.00 GB";
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0s";
+  if (sec < 60) return `${Math.ceil(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.ceil(sec % 60);
+  return `${m}m ${s}s`;
+}
+
+const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
+  status,
+  targetModel,
+  active,
+  hasFirstToken = false,
+  kind = "chat",
+  denoiseEtaSec = null,
+  denoiseSecPerStep = null,
+  needsHotSwap = false,
+  onCancel,
+  cancelling = false,
+}) => {
+  // For chat, collapse once streaming tokens are actively flowing
+  if (active && kind === "chat" && hasFirstToken) {
+    return null;
+  }
+
+  // Idle pre-flight hot-swap notice
+  if (!active) {
+    if (!needsHotSwap || !status?.online || !status.activeModel) {
+      return null;
+    }
+
+    return (
+      <Paper
+        variant="outlined"
+        sx={{
+          px: 1.5,
+          py: 0.75,
+          mb: 1,
+          borderRadius: 2,
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+          bgcolor: "action.hover",
+          borderColor: "divider",
+        }}
+      >
+        <InfoOutlinedIcon
+          sx={{ fontSize: 16, color: "warning.main", flexShrink: 0 }}
+        />
+        <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
+          Hot-swap notice: <strong>{status.instanceLabel}</strong> currently has{" "}
+          <strong>{status.activeModel}</strong> loaded. Submitting with{" "}
+          <strong>{targetModel}</strong> will swap models first (expect a brief
+          warmup; active LLM KV caches stay parked in RAM).
+        </Typography>
+      </Paper>
+    );
+  }
+
+  // Active request states (ordered by priority)
+  const job = status?.job ?? null;
+  const hotSwap = status?.hotSwap ?? null;
+  const imgProg = status?.imageGeneration ?? null;
+  const isCancelling = cancelling || job?.state === "cancelling";
+  const isSwapping = Boolean(
+    hotSwap?.in_progress || job?.state === "swapping",
+  );
+  const isQueued = Boolean(
+    job?.state === "queued" ||
+      (!job && (status?.aheadCount ?? 0) > 0 && !imgProg?.active),
+  );
+  const isImageActive = Boolean(
+    imgProg?.active && (kind === "image" || job?.kind === "image"),
+  );
+
+  // If this model is not backed by a flex-rocm instance and we have no telemetry status, stay unobtrusive
+  if (!status?.instanceId) {
+    return null;
+  }
+
+  const cancelButton = onCancel ? (
+    <Button
+      size="small"
+      variant="outlined"
+      color="error"
+      startIcon={<CancelIcon sx={{ fontSize: 15 }} />}
+      disabled={isCancelling}
+      onClick={onCancel}
+      sx={{ minWidth: 0, py: 0.25, px: 1, fontSize: "0.72rem", flexShrink: 0 }}
+    >
+      {isCancelling ? "Cancelling..." : "Cancel"}
+    </Button>
+  ) : null;
+
+  // 1. Cancelling
+  if (isCancelling) {
+    return (
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1.5,
+          mb: 1,
+          borderRadius: 2,
+          borderColor: "error.main",
+          bgcolor: "background.paper",
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.75 }}>
+          <CancelIcon sx={{ fontSize: 18, color: "error.main" }} />
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            Cancelling task on {status.instanceLabel}...
+          </Typography>
+        </Box>
+        <LinearProgress color="error" sx={{ height: 6, borderRadius: 3 }} />
+      </Paper>
+    );
+  }
+
+  // 2. Hot-Swapping
+  if (isSwapping) {
+    const pct = Math.min(100, Math.max(0, hotSwap?.progress_percent ?? 0));
+    const hasDeterminate =
+      Boolean(hotSwap?.in_progress) && (hotSwap?.total_bytes ?? 0) > 0;
+    const sourceLabel = hotSwap?.source_model || status.activeModel || "previous";
+    const targetLabel = hotSwap?.target_model || targetModel;
+
+    return (
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1.5,
+          mb: 1,
+          borderRadius: 2,
+          borderColor: "warning.main",
+          bgcolor: "background.paper",
+        }}
+      >
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1,
+            mb: 0.75,
+            flexWrap: "wrap",
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <SwapHorizIcon sx={{ fontSize: 18, color: "warning.main" }} />
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              Hot-swapping model: {sourceLabel} -&gt; {targetLabel}
+            </Typography>
+            {hotSwap?.phase && (
+              <Chip
+                size="small"
+                label={hotSwap.phase}
+                color="warning"
+                variant="outlined"
+                sx={{ height: 20, fontSize: "0.68rem" }}
+              />
+            )}
+          </Box>
+          {cancelButton}
+        </Box>
+
+        <LinearProgress
+          variant={hasDeterminate ? "determinate" : "indeterminate"}
+          value={hasDeterminate ? pct : undefined}
+          color="warning"
+          sx={{ height: 7, borderRadius: 4, mb: 0.75 }}
+        />
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 1,
+            flexWrap: "wrap",
+          }}
+        >
+          <Typography variant="caption" color="text.secondary">
+            {hasDeterminate
+              ? `${pct.toFixed(1)}% | ${formatBytesToGb(hotSwap!.bytes_transferred)} / ${formatBytesToGb(hotSwap!.total_bytes)}`
+              : "Unloading previous weights and loading target model..."}
+          </Typography>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ fontFamily: "monospace" }}
+          >
+            {hotSwap?.in_progress
+              ? `Elapsed ${formatDuration(hotSwap.elapsed_sec)}${hotSwap.estimated_remaining_sec > 0 ? ` | ETA ~${formatDuration(hotSwap.estimated_remaining_sec)}` : ""}`
+              : ""}
+          </Typography>
+        </Box>
+      </Paper>
+    );
+  }
+
+  // 3. Queued behind other work
+  if (isQueued) {
+    const pos = job ? job.queue_pos + 1 : (status.queueLength || 1);
+    const total = Math.max(pos, status.queueLength || pos);
+    const ahead = job ? job.queue_pos : status.aheadCount;
+    const waitSec = status.estimatedWaitSec;
+
+    return (
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1.5,
+          mb: 1,
+          borderRadius: 2,
+          borderColor: "info.main",
+          bgcolor: "background.paper",
+        }}
+      >
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1,
+            mb: 0.75,
+            flexWrap: "wrap",
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <QueueIcon sx={{ fontSize: 18, color: "info.main" }} />
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              Queued at position #{pos} of {total}
+            </Typography>
+            {ahead > 0 && (
+              <Chip
+                size="small"
+                label={`${ahead} task${ahead === 1 ? "" : "s"} ahead`}
+                color="info"
+                variant="outlined"
+                sx={{ height: 20, fontSize: "0.68rem" }}
+              />
+            )}
+          </Box>
+          {cancelButton}
+        </Box>
+
+        <LinearProgress color="info" sx={{ height: 6, borderRadius: 3, mb: 0.75 }} />
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 1,
+            flexWrap: "wrap",
+          }}
+        >
+          <Typography variant="caption" color="text.secondary">
+            Waiting for {status.instanceLabel} ({targetModel})
+          </Typography>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ fontFamily: "monospace" }}
+          >
+            {job ? `Elapsed ${formatDuration(job.elapsed_sec)}` : ""}
+            {waitSec > 0 ? `${job ? " | " : ""}Est. wait ~${formatDuration(waitSec)}` : ""}
+          </Typography>
+        </Box>
+      </Paper>
+    );
+  }
+
+  // 4. Active Image Generation / Edit Pipeline
+  if (isImageActive && imgProg) {
+    const activeStageIdx = matchImageStageIndex(imgProg.stage);
+    const hasSteps = imgProg.total_steps > 0;
+    const stepPct = hasSteps
+      ? Math.min(100, Math.max(0, (imgProg.current_step / imgProg.total_steps) * 100))
+      : 0;
+
+    return (
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1.5,
+          mb: 1,
+          borderRadius: 2,
+          borderColor: "secondary.main",
+          bgcolor: "background.paper",
+        }}
+      >
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1,
+            mb: 1,
+            flexWrap: "wrap",
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+            <ImageIcon sx={{ fontSize: 18, color: "secondary.main" }} />
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {hasSteps
+                ? `Denoising Step ${imgProg.current_step} / ${imgProg.total_steps}`
+                : `Running ${imgProg.stage || "image pipeline"}...`}
+            </Typography>
+            {imgProg.width > 0 && imgProg.height > 0 && (
+              <Chip
+                size="small"
+                label={`${imgProg.width}x${imgProg.height}`}
+                variant="outlined"
+                sx={{ height: 20, fontSize: "0.68rem", fontFamily: "monospace" }}
+              />
+            )}
+          </Box>
+          {cancelButton}
+        </Box>
+
+        <Box sx={{ display: "flex", gap: 0.75, flexWrap: "wrap", mb: 1 }}>
+          {IMAGE_STAGES.map((st, idx) => {
+            const isCurrent = idx === activeStageIdx;
+            const isDone = activeStageIdx > -1 && idx < activeStageIdx;
+            return (
+              <Chip
+                key={st.key}
+                size="small"
+                label={st.label}
+                color={isCurrent ? "secondary" : isDone ? "success" : "default"}
+                variant={isCurrent || isDone ? "filled" : "outlined"}
+                sx={{ height: 20, fontSize: "0.68rem" }}
+              />
+            );
+          })}
+        </Box>
+
+        <LinearProgress
+          variant={hasSteps ? "determinate" : "indeterminate"}
+          value={hasSteps ? stepPct : undefined}
+          color="secondary"
+          sx={{ height: 8, borderRadius: 4, mb: 0.75 }}
+        />
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 1,
+            flexWrap: "wrap",
+          }}
+        >
+          <Typography variant="caption" color="text.secondary">
+            {hasSteps ? `${stepPct.toFixed(1)}% complete` : `Stage: ${imgProg.stage || "running"}`}
+          </Typography>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ fontFamily: "monospace" }}
+          >
+            {denoiseEtaSec !== null && denoiseEtaSec > 0
+              ? `ETA ~${formatDuration(denoiseEtaSec)}${denoiseSecPerStep ? ` (${denoiseSecPerStep.toFixed(2)}s/step)` : ""}`
+              : job
+                ? `Elapsed ${formatDuration(job.elapsed_sec)}`
+                : ""}
+          </Typography>
+        </Box>
+      </Paper>
+    );
+  }
+
+  // 5. Prefill / waiting for first token or image pipeline start
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: 1.25,
+        mb: 1,
+        borderRadius: 2,
+        borderColor: "primary.main",
+        bgcolor: "background.paper",
+      }}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1,
+          mb: 0.75,
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <HourglassTopIcon sx={{ fontSize: 17, color: "primary.main" }} />
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
+            {kind === "image"
+              ? `Preparing image job on ${targetModel}...`
+              : `Prefilling prompt on ${targetModel}...`}
+          </Typography>
+          {job && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontFamily: "monospace" }}
+            >
+              {job.elapsed_sec.toFixed(1)}s
+            </Typography>
+          )}
+        </Box>
+        {cancelButton}
+      </Box>
+      <LinearProgress sx={{ height: 5, borderRadius: 3 }} />
+    </Paper>
+  );
+};
+
+export default LiveJobStatusBanner;

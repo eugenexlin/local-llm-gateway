@@ -70,9 +70,10 @@ app.use(cors({
   },
   credentials: true
 }));
+const bodyLimit = process.env.MAX_BODY_SIZE || '50mb';
 app.use(cookieParser());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
+app.use(express.json({ limit: bodyLimit }));
+app.use(express.urlencoded({ limit: bodyLimit, extended: true }));
 
 // Session middleware - secure flag is set dynamically per-request below
 app.use(session({

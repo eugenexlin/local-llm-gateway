@@ -57,6 +57,8 @@ interface ChatContextType {
   messages: ChatMessageItem[];
   isLoading: boolean;
   streamingConversationId: string | null;
+  activeRequestId: string | null;
+  hasFirstToken: boolean;
   error: string | null;
   lastUsage: TokenUsage | null;
   estimatedContextTokens: number;
@@ -101,6 +103,13 @@ function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 }
 
+function createClientRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `web-${crypto.randomUUID()}`;
+  }
+  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function truncateTitle(title: string, maxLength: number = 40): string {
   if (title.length <= maxLength) return title;
   const truncated = title.slice(0, maxLength);
@@ -143,6 +152,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [streamingConversationId, setStreamingConversationId] = useState<
     string | null
   >(null);
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
+  const [hasFirstToken, setHasFirstToken] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const isLoading = streamingConversationId !== null;
   const streamStartTimeRef = useRef<number>(0);
@@ -171,14 +183,32 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           credentials: "include",
         });
         if (response.ok) {
-          const data: Array<{ name: string; models: Array<{ name: string; contextLength?: number | null }> }> = await response.json();
-          const models = data.flatMap(s => s.models.map(m => m.name));
-          setAvailableModels(models);
+          const data: Array<{
+            name: string;
+            models: Array<{
+              name: string;
+              type?: string;
+              loras?: string[];
+              contextLength?: number | null;
+            }>;
+          }> = await response.json();
+          const allModels = data.flatMap((s) => s.models);
+          const chatModels = allModels
+            .filter((m) => m.type !== "image")
+            .map((m) => m.name);
+          setAvailableModels(chatModels);
           const info: Record<string, { contextLength?: number | null }> = {};
-          data.flatMap(s => s.models).forEach(m => {
+          allModels.forEach((m) => {
             info[m.name] = { contextLength: m.contextLength };
           });
           setModelInfo(info);
+          if (chatModels.length > 0) {
+            setChatSettingsState((prev) =>
+              chatModels.includes(prev.selectedModel)
+                ? prev
+                : { ...prev, selectedModel: chatModels[0] },
+            );
+          }
         }
       } catch (error) {
         console.error("Error fetching models:", error);
@@ -527,10 +557,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const abortController = new AbortController();
         abortControllerRef.current = abortController;
 
+        const clientReqId = createClientRequestId();
+        activeRequestIdRef.current = clientReqId;
+        setActiveRequestId(clientReqId);
+        setHasFirstToken(false);
+
         const response = await fetch(`${pubUrl}/api/chat/completions`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "X-Request-ID": clientReqId,
           },
           credentials: "include",
           body: JSON.stringify({
@@ -612,6 +648,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               if (reasoning || content) {
                 if (firstTokenTimeRef.current === 0) {
                   firstTokenTimeRef.current = Date.now();
+                  setHasFirstToken(true);
                 }
                 setConversations((prev) => {
                   const conv = prev[convId];
@@ -783,6 +820,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       } finally {
         abortControllerRef.current = null;
         readerRef.current = null;
+        activeRequestIdRef.current = null;
+        setActiveRequestId(null);
+        setHasFirstToken(false);
         setStreamingConversationId(null);
       }
     },
@@ -802,7 +842,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [activeConversationId, deleteConversation]);
 
   const abortCurrentRequest = useCallback(() => {
-    // Abort the fetch request
+    const reqIdToCancel = activeRequestIdRef.current;
+    activeRequestIdRef.current = null;
+    setActiveRequestId(null);
+    setHasFirstToken(false);
+
+    // Abort the fetch request (triggers TCP disconnect abort upstream)
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -811,6 +856,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (readerRef.current) {
       readerRef.current.releaseLock();
       readerRef.current = null;
+    }
+    // Explicitly cancel queued/swapping/running job on flex-rocm-inference
+    if (reqIdToCancel) {
+      fetch(
+        `${pubUrl}/api/flex-telemetry/jobs/${encodeURIComponent(reqIdToCancel)}/cancel`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        },
+      ).catch(() => {});
     }
     // Clear the streaming state
     setStreamingConversationId(null);
@@ -830,6 +887,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         messages,
         isLoading,
         streamingConversationId,
+        activeRequestId,
+        hasFirstToken,
         error,
         lastUsage,
         estimatedContextTokens,

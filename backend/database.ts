@@ -359,12 +359,13 @@ export function getApiKeysByUserIdFilter(userId: string, showRevoked = false): A
 export function validateApiKey(keyHash: string): {
   id: string;
   name: string;
+  user_id: string | null;
   created_at: string;
   is_active: number;
   last_used_at: string | null;
 } | null {
   return db!.prepare(
-    'SELECT id, name, created_at, is_active, last_used_at FROM api_keys WHERE key_hash = ? AND is_active = 1'
+    'SELECT id, name, user_id, created_at, is_active, last_used_at FROM api_keys WHERE key_hash = ? AND is_active = 1'
   ).get(keyHash) as any;
 }
 

@@ -2,15 +2,35 @@ import { Box, IconButton, Tooltip } from "@mui/material";
 import ChatMessageList from "../chat/ChatMessageList";
 import ChatSetupModal from "../chat/ChatSetupModal";
 import ChatInput from "../chat/ChatInput";
+import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import { useChat } from "../../context/ChatContext";
+import { useFlexJobStatus } from "../../hooks/useFlexJobStatus";
 import { useState, useCallback } from "react";
 import { sharedGlassStyle } from "../../utils/styles";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 
 export const ChatLayout = () => {
-  const { messages, selectedKeyId, scrollState, apiKeys, setSelectedApiKeyId } = useChat();
+  const {
+    messages,
+    selectedKeyId,
+    scrollState,
+    apiKeys,
+    setSelectedApiKeyId,
+    isLoading,
+    activeRequestId,
+    hasFirstToken,
+    chatSettings,
+    abortCurrentRequest,
+  } = useChat();
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
+
+  const flexJobStatus = useFlexJobStatus({
+    modelName: chatSettings.selectedModel,
+    requestId: activeRequestId,
+    active: isLoading && !hasFirstToken,
+    pollPreflight: Boolean(selectedKeyId),
+  });
 
   const scrollToUserMessage = useCallback(
     (direction: "next" | "prev") => {
@@ -158,6 +178,18 @@ export const ChatLayout = () => {
           onSelectKey={setSelectedApiKeyId}
         />
       )}
+      <LiveJobStatusBanner
+        status={flexJobStatus.status}
+        targetModel={chatSettings.selectedModel}
+        active={isLoading}
+        hasFirstToken={hasFirstToken}
+        kind="chat"
+        denoiseEtaSec={flexJobStatus.denoiseEtaSec}
+        denoiseSecPerStep={flexJobStatus.denoiseSecPerStep}
+        needsHotSwap={flexJobStatus.needsHotSwap}
+        onCancel={abortCurrentRequest}
+        cancelling={flexJobStatus.cancelling}
+      />
       <ChatInput scrollToUserMessage={scrollToUserMessage} />
     </Box>
   );

@@ -1,11 +1,18 @@
 import {
   buildCandidateEndpoints,
+  cancelFlexJobForUser,
   isValidFlexTelemetryPayload,
   normalizeBaseUrl,
+  sanitizeJobsForUser,
+  sanitizeSnapshotForUser,
   snapshotToHistoryPoint,
 } from "../utils/flexTelemetry";
+import {
+  clearRequestRegistry,
+  registerRequest,
+} from "../utils/requestRegistry";
 import { ServerConfig } from "../config";
-import { FlexTelemetrySnapshot } from "../types/flexTelemetry";
+import { FlexRawJob, FlexTelemetrySnapshot } from "../types/flexTelemetry";
 
 function createSampleSnapshot(
   overrides: Partial<FlexTelemetrySnapshot> = {},
@@ -145,6 +152,8 @@ describe("Flex Telemetry Helpers", () => {
         baseUrl: "http://gin:8080/v1",
         telemetryUrl: "http://gin:8080/v1/telemetry",
         purgeUrl: "http://gin:8080/v1/cache/purge",
+        switchUrl: "http://gin:8080/v1/switch",
+        jobsBaseUrl: "http://gin:8080/v1/jobs",
         hostPort: "gin:8080",
       });
     });
@@ -155,6 +164,8 @@ describe("Flex Telemetry Helpers", () => {
         baseUrl: "http://gin:8080",
         telemetryUrl: "http://gin:8080/v1/telemetry",
         purgeUrl: "http://gin:8080/v1/cache/purge",
+        switchUrl: "http://gin:8080/v1/switch",
+        jobsBaseUrl: "http://gin:8080/v1/jobs",
         hostPort: "gin:8080",
       });
     });
@@ -239,6 +250,152 @@ describe("Flex Telemetry Helpers", () => {
         hot_expert_hit_rate: 94.2,
         mtp_acceptance_rate: 0.74,
       });
+    });
+  });
+
+  describe("privacy-safe job queue filtering & cancellation isolation", () => {
+    beforeEach(() => {
+      clearRequestRegistry();
+    });
+
+    const sampleJobs: FlexRawJob[] = [
+      {
+        queue_pos: 0,
+        request_id: "gw-user-b-secret-job",
+        kind: "image",
+        model: "flux2-dev",
+        state: "running",
+        elapsed_sec: 12.4,
+      },
+      {
+        queue_pos: 1,
+        request_id: "gw-user-a-api-job",
+        kind: "chat",
+        model: "Qwen3.8-Flash-Next",
+        state: "queued",
+        elapsed_sec: 3.1,
+      },
+      {
+        queue_pos: 2,
+        request_id: "req-untracked-external",
+        kind: "chat",
+        model: "GLM-5",
+        state: "queued",
+        elapsed_sec: 1.0,
+      },
+      {
+        queue_pos: 3,
+        request_id: "gw-user-a-cancelling",
+        kind: "image",
+        model: "flux2-dev",
+        state: "cancelling",
+        elapsed_sec: 0.5,
+      },
+    ];
+
+    it("exposes details only for the authenticated user's jobs and redacts all other slots", () => {
+      registerRequest({
+        requestId: "gw-user-b-secret-job",
+        userId: "user-b",
+        apiKeyId: "key-b",
+        apiKeyName: "UserB-Key",
+        source: "api",
+        kind: "image",
+        model: "flux2-dev",
+      });
+      registerRequest({
+        requestId: "gw-user-a-api-job",
+        userId: "user-a",
+        apiKeyId: "key-a",
+        apiKeyName: "OpenCode",
+        source: "api",
+        kind: "chat",
+        model: "Qwen3.8-Flash-Next",
+      });
+      registerRequest({
+        requestId: "gw-user-a-cancelling",
+        userId: "user-a",
+        apiKeyId: "key-a2",
+        apiKeyName: "WebChat",
+        source: "web",
+        kind: "image",
+        model: "flux2-dev",
+      });
+
+      const forUserA = sanitizeJobsForUser(sampleJobs, "user-a");
+      expect(forUserA).toHaveLength(4);
+
+      // Slot 0 belongs to User B -> completely redacted
+      expect(forUserA[0]).toEqual({
+        queue_pos: 0,
+        is_mine: false,
+        cancellable: false,
+        state: "busy",
+      });
+      expect("request_id" in forUserA[0]).toBe(false);
+      expect("model" in forUserA[0]).toBe(false);
+      expect("api_key_name" in forUserA[0]).toBe(false);
+
+      // Slot 1 belongs to User A -> full metadata + cancellable
+      expect(forUserA[1]).toEqual({
+        queue_pos: 1,
+        is_mine: true,
+        cancellable: true,
+        request_id: "gw-user-a-api-job",
+        kind: "chat",
+        model: "Qwen3.8-Flash-Next",
+        state: "queued",
+        elapsed_sec: 3.1,
+        api_key_name: "OpenCode",
+        source: "api",
+      });
+
+      // Slot 2 is untracked -> redacted
+      expect(forUserA[2]).toEqual({
+        queue_pos: 2,
+        is_mine: false,
+        cancellable: false,
+        state: "busy",
+      });
+
+      // Slot 3 belongs to User A but already cancelling -> cancellable: false
+      expect(forUserA[3]).toEqual({
+        queue_pos: 3,
+        is_mine: true,
+        cancellable: false,
+        request_id: "gw-user-a-cancelling",
+        kind: "image",
+        model: "flux2-dev",
+        state: "cancelling",
+        elapsed_sec: 0.5,
+        api_key_name: "WebChat",
+        source: "web",
+      });
+
+      // Unauthenticated caller sees every slot redacted
+      const snap = createSampleSnapshot({ jobs: sampleJobs });
+      const sanitizedUnauth = sanitizeSnapshotForUser(snap, null);
+      expect(sanitizedUnauth.jobs.every((j) => j.is_mine === false)).toBe(true);
+    });
+
+    it("rejects cancellation attempts for jobs owned by another user with 404", async () => {
+      registerRequest({
+        requestId: "gw-user-b-secret-job",
+        userId: "user-b",
+        apiKeyId: "key-b",
+        apiKeyName: "UserB-Key",
+        source: "api",
+        kind: "image",
+        model: "flux2-dev",
+      });
+
+      const crossUserResult = await cancelFlexJobForUser({
+        userId: "user-a",
+        requestId: "gw-user-b-secret-job",
+      });
+      expect(crossUserResult.ok).toBe(false);
+      expect(crossUserResult.status).toBe(404);
+      expect(crossUserResult.data).toEqual({ error: "Job not found" });
     });
   });
 });

@@ -5,6 +5,8 @@ export interface ModelInfo {
   id: string;
   configuredName: string;
   contextLength: number | null;
+  type?: 'chat' | 'image' | string;
+  loras?: string[];
   provider?: string;
   ownedBy?: string;
   created?: number;
@@ -99,16 +101,10 @@ const fetchModelInfo = async (server: ServerConfig): Promise<void> => {
       const match = matchUpstreamModel(upstreamModels, configuredModel.name);
       if (!match) continue;
 
-      const upstreamId = match.id || match.name;
-      const contextLength = extractContextLength(match);
-      modelInfoMap.set(configuredModel.name, {
-        id: upstreamId,
-        configuredName: configuredModel.name,
-        contextLength,
-        provider: match.provider || undefined,
-        ownedBy: match.owned_by || undefined,
-        created: match.created || undefined,
-      });
+      modelInfoMap.set(
+        configuredModel.name,
+        extractModelMetadata(match, configuredModel.name),
+      );
     }
   } catch {
     // Silently fail — model info is optional
@@ -175,6 +171,28 @@ export function getModelInfo(): Record<string, ModelInfo> {
     result[key] = value;
   }
   return result;
+}
+
+export function extractModelMetadata(match: any, configuredName: string): ModelInfo {
+  const upstreamId = match.id || match.name;
+  const contextLength = extractContextLength(match);
+  const modelType =
+    typeof match.type === "string" && match.type.trim().length > 0
+      ? match.type.trim()
+      : undefined;
+  const loras = Array.isArray(match.loras)
+    ? match.loras.filter((item: unknown): item is string => typeof item === "string")
+    : undefined;
+  return {
+    id: upstreamId,
+    configuredName,
+    contextLength,
+    ...(modelType ? { type: modelType } : {}),
+    ...(loras ? { loras } : {}),
+    provider: match.provider || undefined,
+    ownedBy: match.owned_by || undefined,
+    created: match.created || undefined,
+  };
 }
 
 export function startServerHealthChecks(): void {

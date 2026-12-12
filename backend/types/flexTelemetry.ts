@@ -10,6 +10,7 @@ export interface FlexGpuTelemetry {
 
 export interface FlexActiveModel {
   id: string;
+  type?: "chat" | "image" | string;
   architecture: string;
   total_layers: number;
   vram_layers: number;
@@ -44,6 +45,65 @@ export interface FlexHotExpertCache {
   total_swaps: number;
 }
 
+export interface FlexParkedModelKv {
+  model_id: string;
+  architecture: string;
+  sessions: number;
+  cached_tokens: number;
+  ram_mb: number;
+  ssd_mb: number;
+  parked_sec: number;
+}
+
+export interface FlexParkedKvCaches {
+  model_count: number;
+  total_sessions: number;
+  total_tokens: number;
+  total_ram_mb: number;
+  total_ssd_mb: number;
+  models: FlexParkedModelKv[];
+}
+
+export interface FlexImageGenerationProgress {
+  active: boolean;
+  stage: string;
+  current_step: number;
+  total_steps: number;
+  width: number;
+  height: number;
+}
+
+export interface FlexRawJob {
+  queue_pos: number;
+  request_id: string;
+  kind: "chat" | "image" | string;
+  model: string;
+  state: "queued" | "swapping" | "running" | "cancelling" | string;
+  elapsed_sec: number;
+}
+
+export interface SanitizedOwnFlexJob {
+  queue_pos: number;
+  is_mine: true;
+  cancellable: boolean;
+  request_id: string;
+  kind: "chat" | "image" | string;
+  model: string;
+  state: "queued" | "swapping" | "running" | "cancelling" | string;
+  elapsed_sec: number;
+  api_key_name: string | null;
+  source: "api" | "web";
+}
+
+export interface SanitizedOtherFlexJob {
+  queue_pos: number;
+  is_mine: false;
+  cancellable: false;
+  state: "busy";
+}
+
+export type SanitizedFlexJob = SanitizedOwnFlexJob | SanitizedOtherFlexJob;
+
 export interface FlexStorageTiers {
   tier1_vram: {
     device_count: number;
@@ -62,6 +122,8 @@ export interface FlexStorageTiers {
     used_mb: number;
     weights_mb: number;
     kv_cache_mb: number;
+    active_kv_cache_mb?: number;
+    parked_kv_cache_mb?: number;
     usable_free_mb: number;
     usage_percent: number;
   };
@@ -70,6 +132,7 @@ export interface FlexStorageTiers {
     total_gb: number;
     free_gb: number;
     cache_used_mb: number;
+    parked_cache_mb?: number;
     max_cache_gb: number;
     spilling: boolean;
   };
@@ -109,12 +172,17 @@ export interface FlexPerformance {
 
 export interface FlexRegisteredModel {
   id: string;
+  type?: "chat" | "image" | string;
   path: string;
   architecture: string;
   format: string;
   size_mb: number;
   is_active: boolean;
   status: string;
+  parked_sessions?: number;
+  parked_tokens?: number;
+  parked_kv_ram_mb?: number;
+  parked_kv_ssd_mb?: number;
 }
 
 export interface FlexTelemetrySnapshot {
@@ -131,10 +199,33 @@ export interface FlexTelemetrySnapshot {
   batching: FlexBatching;
   hot_expert_cache: FlexHotExpertCache;
   storage_tiers: FlexStorageTiers;
+  parked_kv_caches?: FlexParkedKvCaches;
   hot_swap: FlexHotSwap;
+  image_generation?: FlexImageGenerationProgress;
   queue_and_concurrency: FlexQueueConcurrency;
+  jobs?: FlexRawJob[];
   performance: FlexPerformance;
   registered_models: FlexRegisteredModel[];
+}
+
+export interface SanitizedFlexTelemetrySnapshot
+  extends Omit<FlexTelemetrySnapshot, "jobs"> {
+  jobs: SanitizedFlexJob[];
+}
+
+export interface FlexJobStatusResponse {
+  instanceId: string | null;
+  instanceLabel: string | null;
+  online: boolean;
+  serverState: string | null;
+  activeModel: string | null;
+  activeModelType: string | null;
+  job: SanitizedOwnFlexJob | null;
+  queueLength: number;
+  aheadCount: number;
+  estimatedWaitSec: number;
+  hotSwap: FlexHotSwap | null;
+  imageGeneration: FlexImageGenerationProgress | null;
 }
 
 export interface FlexHistoryPoint {
@@ -162,6 +253,7 @@ export interface FlexInstanceInfo {
   baseUrl: string;
   telemetryUrl: string;
   purgeUrl: string;
+  switchUrl: string;
   models: string[];
   online: boolean;
   serverState: string | null;

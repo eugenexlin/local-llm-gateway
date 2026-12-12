@@ -1,13 +1,16 @@
 import express, { Request, Response } from "express";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, SessionRequest } from "../middleware/auth";
 import {
+  cancelFlexJobForUser,
   fetchLiveFlexTelemetry,
   getFlexInstances,
+  getFlexJobStatusForUser,
   getFlexTelemetryHistory,
   getLatestFlexTelemetry,
   getScannedEndpointCount,
   purgeFlexCache,
   refreshFlexDiscovery,
+  switchFlexModel,
 } from "../utils/flexTelemetry";
 
 const router = express.Router();
@@ -38,19 +41,20 @@ router.get("/instances", async (req: Request, res: Response) => {
   }
 });
 
-router.get("/latest", async (req: Request, res: Response) => {
+router.get("/latest", async (req: SessionRequest, res: Response) => {
   try {
     res.setHeader("Cache-Control", "no-store");
     const id = getQueryString(req.query.id);
     const live = getQueryString(req.query.live) === "true";
+    const userId = req.user?.id ?? null;
 
     if (!id) {
       return res.status(400).json({ error: "Missing 'id' query parameter" });
     }
 
     const result = live
-      ? await fetchLiveFlexTelemetry(id)
-      : getLatestFlexTelemetry(id);
+      ? await fetchLiveFlexTelemetry(id, userId)
+      : getLatestFlexTelemetry(id, userId);
 
     if (!result) {
       return res
@@ -86,6 +90,103 @@ router.get("/history", (req: Request, res: Response) => {
 
   return res.json(history);
 });
+
+router.get("/job-status", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const userId = req.user?.id;
+    const instanceId = getQueryString(req.query.id);
+    const model = getQueryString(req.query.model);
+    const requestId = getQueryString(req.query.requestId);
+
+    if (!instanceId && !model && !requestId) {
+      return res
+        .status(400)
+        .json({ error: "Provide at least one of 'id', 'model', or 'requestId'" });
+    }
+
+    const status = await getFlexJobStatusForUser({
+      userId,
+      instanceId,
+      model,
+      requestId,
+    });
+
+    return res.json(status);
+  } catch (error) {
+    console.error("Error fetching flex job status:", error);
+    return res.status(500).json({ error: "Failed to fetch job status" });
+  }
+});
+
+router.post(
+  "/jobs/:requestId/cancel",
+  requireAuth,
+  async (req: SessionRequest, res: Response) => {
+    try {
+      const userId = req.user?.id;
+      const rawParam = req.params.requestId;
+      const requestId = Array.isArray(rawParam) ? rawParam[0] : rawParam;
+      const instanceId =
+        typeof req.body?.id === "string" ? req.body.id : undefined;
+
+      if (!requestId) {
+        return res.status(400).json({ error: "Missing requestId parameter" });
+      }
+
+      const result = await cancelFlexJobForUser({
+        userId,
+        requestId,
+        instanceId,
+      });
+
+      if (result.ok) {
+        console.log(
+          `[FLEX JOB CANCEL] user=${userId} requestId=${requestId} status=${result.status}`,
+        );
+      }
+
+      return res.status(result.status).json(result.data);
+    } catch (error) {
+      console.error("Error cancelling flex job:", error);
+      return res.status(500).json({ error: "Failed to cancel job" });
+    }
+  },
+);
+
+router.post(
+  "/switch-model",
+  requireAuth,
+  async (req: SessionRequest, res: Response) => {
+    try {
+      const id = typeof req.body?.id === "string" ? req.body.id : undefined;
+      const model =
+        typeof req.body?.model === "string" ? req.body.model.trim() : "";
+
+      if (!id || !model) {
+        return res
+          .status(400)
+          .json({ error: "Both 'id' and 'model' are required" });
+      }
+
+      const result = await switchFlexModel(id, model);
+      if (!result) {
+        return res
+          .status(404)
+          .json({ error: "Flex telemetry instance not found" });
+      }
+
+      console.log(
+        `[FLEX MODEL SWITCH] user=${req.user?.id} instance=${id} target=${model} status=${result.status}`,
+      );
+
+      return res.status(result.status).json(result.data);
+    } catch (error) {
+      console.error("Error switching flex model:", error);
+      return res.status(500).json({ error: "Failed to switch model" });
+    }
+  },
+);
 
 router.post("/purge-cache", requireAuth, async (req: Request, res: Response) => {
   try {
