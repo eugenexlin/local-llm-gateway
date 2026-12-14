@@ -11,6 +11,7 @@ import {
 import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import CheckIcon from "@mui/icons-material/Check";
+import LockIcon from "@mui/icons-material/Lock";
 import ReplayIcon from "@mui/icons-material/Replay";
 import type { GalleryAsset } from "../../hooks/useImageApi";
 import { formatTrashDaysLeft } from "../../utils/justifiedLayout";
@@ -21,6 +22,7 @@ interface PhotoInfoPanelProps {
   isMobile: boolean;
   onClose: () => void;
   onReuseParams?: (asset: GalleryAsset) => void;
+  onUseSeed?: (seed: number) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -36,6 +38,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
   isMobile,
   onClose,
   onReuseParams,
+  onUseSeed,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -207,6 +210,17 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
                 >
                   {row.value}
                 </Typography>
+                {row.copyKey === "seed" && onUseSeed && !asset.deletedAt && (
+                  <Tooltip title="Lock this seed in Advanced mode">
+                    <IconButton
+                      size="small"
+                      onClick={() => onUseSeed(Number(row.value))}
+                      aria-label="Use this seed"
+                    >
+                      <LockIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                  </Tooltip>
+                )}
                 {row.copyKey && (
                   <IconButton
                     size="small"

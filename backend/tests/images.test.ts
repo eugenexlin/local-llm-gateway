@@ -87,6 +87,7 @@ jest.mock("../config", () => ({
 
 import imagesRouter from "../routes/images";
 import * as mediaStore from "../utils/mediaStore";
+import { clearImageJobs } from "../utils/imageJobManager";
 
 // ------------------------------------------------------------------ //
 /* Mock upstream FLUX.2 server                                         */
@@ -180,6 +181,7 @@ describe("/api/images routes", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    clearImageJobs();
     mockDb.prepare.mockReturnValue({
       get: jest.fn(),
       all: jest.fn().mockReturnValue([]),
@@ -468,6 +470,52 @@ describe("/api/images routes", () => {
       (mediaStore.restoreMediaAsset as jest.Mock).mockReturnValue(false);
       const response = await makeRequest(app, port, "POST", "/api/images/restore/abc");
       expect(response.statusCode).toBe(404);
+    });
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Server-side async jobs (/api/images/jobs)                         */
+  /* ---------------------------------------------------------------- */
+
+  describe("/api/images/jobs", () => {
+    it("returns 401 without auth", async () => {
+      const getRes = await makeRequest(app, port, "GET", "/api/images/jobs", undefined, "");
+      expect(getRes.statusCode).toBe(401);
+      const postRes = await makeRequest(app, port, "POST", "/api/images/jobs", { prompt: "a cat" }, "");
+      expect(postRes.statusCode).toBe(401);
+    });
+
+    it("starts a multi-image sequential job and saves all outputs asynchronously", async () => {
+      const startRes = await makeRequest(app, port, "POST", "/api/images/jobs", {
+        kind: "generate",
+        model: "flux2-dev",
+        prompt: "mountain sunrise",
+        negative_prompt: "blurry",
+        width: 1024,
+        height: 1024,
+        count: 2,
+        randomize: true,
+      });
+      expect(startRes.statusCode).toBe(202);
+      expect(startRes.json.job.count).toBe(2);
+
+      let finalJob: any = null;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const listRes = await makeRequest(app, port, "GET", "/api/images/jobs");
+        finalJob = listRes.json.jobs.find((j: any) => j.jobId === startRes.json.job.jobId);
+        if (finalJob?.status === "completed") break;
+      }
+
+      expect(finalJob?.status).toBe("completed");
+      expect(finalJob?.completedCount).toBe(2);
+      expect(finalJob?.assets).toHaveLength(2);
+      expect(mediaStore.saveMediaAsset).toHaveBeenCalledTimes(2);
+      expect(mediaStore.saveMediaAsset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({ negative_prompt: "blurry" }),
+        }),
+      );
     });
   });
 });

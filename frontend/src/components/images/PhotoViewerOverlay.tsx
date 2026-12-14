@@ -15,6 +15,7 @@ export interface PhotoViewerOverlayProps {
   onEditAsset: (asset: GalleryAsset) => void;
   onPaintMaskAsset: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
+  onUseSeed: (seed: number) => void;
   onDownload: (asset: GalleryAsset) => void;
   onDelete: (asset: GalleryAsset) => void;
   onPurge: (asset: GalleryAsset) => void;
@@ -32,6 +33,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   onEditAsset,
   onPaintMaskAsset,
   onReuseParams,
+  onUseSeed,
   onDownload,
   onDelete,
   onPurge,
@@ -559,6 +561,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           isMobile={isMobile}
           onClose={() => setInfoOpen(false)}
           onReuseParams={onReuseParams}
+          onUseSeed={onUseSeed}
         />
     </Dialog>
   );

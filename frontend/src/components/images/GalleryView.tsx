@@ -12,10 +12,13 @@ import {
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import FileUploadIcon from "@mui/icons-material/FileUpload";
 import ImageIcon from "@mui/icons-material/Image";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import type { GalleryAsset } from "../../hooks/useImageApi";
 import { groupAssetsByDate } from "../../utils/justifiedLayout";
 import { useGallerySelection } from "../../hooks/useGallerySelection";
 import { usePinchColumns } from "../../hooks/usePinchColumns";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
+import { sharedFrostGlassStyle } from "../../utils/styles";
 import GalleryDateSection, { type ShimmerPlaceholder } from "./GalleryDateSection";
 import GalleryHeaderBar from "./GalleryHeaderBar";
 import SelectionActionBar from "./SelectionActionBar";
@@ -33,7 +36,9 @@ export interface GalleryViewProps {
   shimmer?: ShimmerPlaceholder | null;
   uploading?: boolean;
   onTabChange: (trash: boolean) => void;
+  onRefresh: () => Promise<void>;
   onLoadMore: () => void;
+  onShimmerClick: () => void;
   onOpenViewer: (asset: GalleryAsset, flatIndex: number) => void;
   onPickAsset: (asset: GalleryAsset) => void;
   onCancelPicker: () => void;
@@ -63,7 +68,9 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   shimmer,
   uploading = false,
   onTabChange,
+  onRefresh,
   onLoadMore,
+  onShimmerClick,
   onOpenViewer,
   onPickAsset,
   onCancelPicker,
@@ -148,6 +155,12 @@ const GalleryView: React.FC<GalleryViewProps> = ({
     enabled: isMobile && !selection.isDragSelecting,
     gridContainerRef,
     scrollContainerRef,
+  });
+
+  const pull = usePullToRefresh({
+    enabled: !selection.isDragSelecting && !pickerMode,
+    scrollContainerRef,
+    onRefresh,
   });
 
   useEffect(() => {
@@ -278,6 +291,44 @@ const GalleryView: React.FC<GalleryViewProps> = ({
         </Box>
       )}
 
+      {/* Pull-to-refresh indicator */}
+      {(pull.pullDistance > 0 || pull.refreshing) && (
+        <Box
+          sx={{
+            position: "fixed",
+            top: 60,
+            left: "50%",
+            transform: `translate(-50%, ${Math.max(0, pull.pullDistance - 24)}px)`,
+            zIndex: 1140,
+            width: 38,
+            height: 38,
+            borderRadius: "50%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            ...sharedFrostGlassStyle,
+            backgroundColor:
+              "color-mix(in oklab, var(--mui-palette-background-paper) 84%, transparent)",
+            border: "1px solid",
+            borderColor: "divider",
+            pointerEvents: "none",
+          }}
+        >
+          {pull.refreshing ? (
+            <CircularProgress size={20} color="primary" />
+          ) : (
+            <RefreshIcon
+              fontSize="small"
+              color={pull.readyToRelease ? "primary" : "action"}
+              sx={{
+                transform: `rotate(${Math.min(360, pull.pullDistance * 4.5)}deg)`,
+                transition: "color 120ms ease",
+              }}
+            />
+          )}
+        </Box>
+      )}
+
       {/* Main Gallery Body */}
       <Box
         ref={gridContainerRef}
@@ -379,6 +430,7 @@ const GalleryView: React.FC<GalleryViewProps> = ({
                 pickedAssetIds={pickedAssetIds}
                 dimensionOverrides={dimensionOverrides}
                 shimmer={idx === 0 && !trashTab ? shimmer : null}
+                onShimmerClick={onShimmerClick}
                 onToggleGroup={selection.toggleGroup}
                 onTileClick={selection.handleTileClick}
                 onCheckClick={selection.handleCheckClick}

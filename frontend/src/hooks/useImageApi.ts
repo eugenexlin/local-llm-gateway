@@ -45,6 +45,45 @@ export interface StudioUploadItem {
   height?: number;
 }
 
+export interface ImageJobSnapshot {
+  jobId: string;
+  userId: string;
+  kind: "generate" | "edit";
+  model: string;
+  prompt: string;
+  width: number | null;
+  height: number | null;
+  count: number;
+  completedCount: number;
+  status: "queued" | "running" | "completed" | "cancelled" | "failed";
+  activeGatewayRequestId: string | null;
+  assets: GalleryAsset[];
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export interface StartServerJobParams {
+  kind: "generate" | "edit";
+  model: string;
+  prompt: string;
+  negative_prompt?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  guidance_scale?: number;
+  seed?: number;
+  randomize: boolean;
+  count: number;
+  lora?: string;
+  lora_scale?: number;
+  images?: (string | { assetId?: string; dataUrl?: string })[];
+  mask?: string;
+  mask_dilate_px?: number;
+  mask_feather_px?: number;
+}
+
 export interface ImageResultAsset {
   assetId: string;
   url: string;
@@ -214,6 +253,38 @@ export function useImageApi() {
     );
   }, []);
 
+  const listJobs = useCallback(async (): Promise<ImageJobSnapshot[]> => {
+    const res = await request<{ jobs: ImageJobSnapshot[] }>(`${API_BASE}/jobs`);
+    return res.jobs;
+  }, []);
+
+  const startJob = useCallback(
+    async (params: StartServerJobParams): Promise<ImageJobSnapshot> => {
+      setError(null);
+      try {
+        const res = await request<{ job: ImageJobSnapshot }>(`${API_BASE}/jobs`, {
+          method: "POST",
+          body: JSON.stringify(params),
+        });
+        return res.job;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [],
+  );
+
+  const cancelServerJob = useCallback(
+    async (jobId: string): Promise<{ job: ImageJobSnapshot; gatewayRequestId: string | null }> => {
+      return request<{ job: ImageJobSnapshot; gatewayRequestId: string | null }>(
+        `${API_BASE}/jobs/${encodeURIComponent(jobId)}/cancel`,
+        { method: "POST" },
+      );
+    },
+    [],
+  );
+
   return useMemo(
     () => ({
       generating,
@@ -227,6 +298,9 @@ export function useImageApi() {
       emptyTrash,
       restore,
       restoreMany,
+      listJobs,
+      startJob,
+      cancelServerJob,
     }),
     [
       generating,
@@ -240,6 +314,9 @@ export function useImageApi() {
       emptyTrash,
       restore,
       restoreMany,
+      listJobs,
+      startJob,
+      cancelServerJob,
     ],
   );
 }

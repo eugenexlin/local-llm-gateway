@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { resolveSteps, type QualityTier } from "../utils/imageModelPresets";
 import type { GalleryAsset } from "./useImageApi";
 import type { RefImageItem } from "../components/images/studioTools";
@@ -30,10 +30,15 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
   const [negativePrompt, setNegativePrompt] = useState("");
   const [steps, setSteps] = useState<number>(() => loadDraft("steps", 28));
   const [guidance, setGuidance] = useState<number>(() => loadDraft("guidance", 3.5));
-  const [seed, setSeed] = useState<number>(() =>
-    loadDraft("seed", Math.floor(Math.random() * 1e9)),
-  );
-  const [randomize, setRandomize] = useState<boolean>(() => loadDraft("randomize", true));
+  const [seed, setSeed] = useState<number>(() => Math.floor(Math.random() * 1e9));
+  // Always start on Random after page reload (never stuck on a stale fixed seed)
+  const [randomize, setRandomize] = useState<boolean>(true);
+  // Transient in-memory only (not saved to localStorage)
+  const [reusedSeed, setReusedSeed] = useState<number | null>(null);
+  const [batchCount, setBatchCount] = useState<number>(() => {
+    const saved = loadDraft("batchCount", 1);
+    return Math.max(1, Math.min(4, Number(saved) || 1));
+  });
   const [width, setWidth] = useState<number>(() => loadDraft("width", 1024));
   const [height, setHeight] = useState<number>(() => loadDraft("height", 1024));
   const [advanced, setAdvanced] = useState<boolean>(
@@ -57,19 +62,14 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
   useEffect(() => { saveDraft("lora", lora); }, [lora]);
   useEffect(() => { saveDraft("steps", steps); }, [steps]);
   useEffect(() => { saveDraft("guidance", guidance); }, [guidance]);
-  useEffect(() => { saveDraft("seed", seed); }, [seed]);
-  useEffect(() => { saveDraft("randomize", randomize); }, [randomize]);
+  useEffect(() => { saveDraft("batchCount", batchCount); }, [batchCount]);
   useEffect(() => { saveDraft("width", width); }, [width]);
   useEffect(() => { saveDraft("height", height); }, [height]);
   useEffect(() => { saveDraft("loraScale", loraScale); }, [loraScale]);
   useEffect(() => { localStorage.setItem(`${DRAFT_KEY}.advanced`, advanced ? "1" : "0"); }, [advanced]);
   useEffect(() => { saveDraft("quality", quality); }, [quality]);
 
-  useEffect(() => {
-    if (model) setSteps((prev) => resolveSteps(model, quality) ?? prev);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, quality]);
-
+  // Keep Basic mode synced to the model's Standard preset when model changes
   const applyQuality = useCallback(
     (tier: QualityTier) => {
       setQuality(tier);
@@ -78,21 +78,42 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
     [model],
   );
 
+  const matchedQuality: QualityTier | "custom" = useMemo(() => {
+    if (steps === resolveSteps(model, "rough")) return "rough";
+    if (steps === resolveSteps(model, "standard")) return "standard";
+    if (steps === resolveSteps(model, "max")) return "max";
+    return "custom";
+  }, [model, steps]);
+
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      setModel(nextModel);
+      if (!advanced) {
+        setQuality("standard");
+        setSteps(resolveSteps(nextModel, "standard"));
+      } else if (matchedQuality !== "custom") {
+        setSteps(resolveSteps(nextModel, matchedQuality));
+      }
+    },
+    [advanced, matchedQuality],
+  );
+
   const applyAssetMetadata = useCallback(
     (asset: GalleryAsset) => {
       const m = asset.metadata || {};
       if (typeof m.prompt === "string") setPrompt(m.prompt);
       if (typeof m.negative_prompt === "string") setNegativePrompt(m.negative_prompt);
+      else setNegativePrompt("");
       if (typeof m.model === "string" && imageModels.some((im) => im.name === m.model)) {
         setModel(m.model);
       }
       if (typeof m.steps === "number") setSteps(m.steps);
       if (typeof m.guidance_scale === "number") setGuidance(m.guidance_scale);
-      if (typeof m.seed === "number") {
-        setSeed(m.seed);
-        setRandomize(false);
-      }
+      // Keep Seed on Random to avoid annoying re-toggling, while surfacing one-tap Lock Original Seed
+      setRandomize(true);
+      setReusedSeed(typeof m.seed === "number" ? m.seed : null);
       if (typeof m.lora === "string") setLora(m.lora);
+      else setLora("");
       if (typeof m.lora_scale === "number") setLoraScale(m.lora_scale);
       if (asset.width && asset.height) {
         setWidth(asset.width);
@@ -104,8 +125,15 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
     [imageModels],
   );
 
+  const lockExactSeed = useCallback((seedVal: number) => {
+    setAdvanced(true);
+    setRandomize(false);
+    setSeed(seedVal);
+    setReusedSeed(null);
+  }, []);
+
   return {
-    model, setModel,
+    model, setModel: handleModelChange,
     lora, setLora,
     loraScale, setLoraScale,
     prompt, setPrompt,
@@ -114,14 +142,17 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
     guidance, setGuidance,
     seed, setSeed,
     randomize, setRandomize,
+    reusedSeed, setReusedSeed,
+    batchCount, setBatchCount,
     width, setWidth,
     height, setHeight,
     advanced, setAdvanced,
-    quality, applyQuality,
+    quality, matchedQuality, applyQuality,
     refImages, setRefImages,
     paintedMaskDataUrl, setPaintedMaskDataUrl,
     maskDilate, setMaskDilate,
     maskFeather, setMaskFeather,
     applyAssetMetadata,
+    lockExactSeed,
   };
 }

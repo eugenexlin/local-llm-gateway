@@ -9,7 +9,6 @@ import {
   InputLabel,
   MenuItem,
   Select,
-  Slider,
   TextField,
   Tooltip,
   Typography,
@@ -17,21 +16,16 @@ import {
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import BrushIcon from "@mui/icons-material/Brush";
-import CasinoIcon from "@mui/icons-material/Casino";
 import CloseIcon from "@mui/icons-material/Close";
-import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import InfoOutlined from "@mui/icons-material/InfoOutlined";
 import type { QualityTier } from "../../utils/imageModelPresets";
 import type { FlexJobStatusResponse } from "../../types/flexTelemetry";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
-import ModeSegmentedToggle, { SegmentedPillToggle } from "./ModeSegmentedToggle";
+import AdvancedParamsSection from "./AdvancedParamsSection";
+import ModeSegmentedToggle from "./ModeSegmentedToggle";
 import ReferenceImagesSection from "./ReferenceImagesSection";
 import SizeSelectorControl from "./SizeSelectorControl";
-import {
-  STUDIO_TOOLS,
-  type RefImageItem,
-  type StudioToolId,
-} from "./studioTools";
+import { STUDIO_TOOLS, type RefImageItem, type StudioToolId } from "./studioTools";
 
 export interface CreateStudioSheetProps {
   open: boolean;
@@ -41,7 +35,7 @@ export interface CreateStudioSheetProps {
   loras: string[];
   model: string;
   onModelChange: (model: string) => void;
-  quality: QualityTier;
+  matchedQuality: QualityTier | "custom";
   onQualityChange: (tier: QualityTier) => void;
   lora: string;
   onLoraChange: (lora: string) => void;
@@ -62,9 +56,13 @@ export interface CreateStudioSheetProps {
   onGuidanceChange: (guidance: number) => void;
   seed: number;
   randomize: boolean;
+  reusedSeed: number | null;
   onSeedChange: (seed: number) => void;
   onRandomizeChange: (randomize: boolean) => void;
   onRollSeed: () => void;
+  onLockReusedSeed: (seed: number) => void;
+  batchCount: number;
+  onBatchCountChange: (count: number) => void;
   refImages: RefImageItem[];
   onRemoveRef: (index: number) => void;
   onUploadRefs: (files: FileList) => void;
@@ -77,6 +75,7 @@ export interface CreateStudioSheetProps {
   onOpenMaskEditor: () => void;
   onClearMask: () => void;
   generating: boolean;
+  activeBatchProgress?: string | null;
   cancelling: boolean;
   isFlexBackend: boolean;
   flexStatus: FlexJobStatusResponse | null;
@@ -96,6 +95,8 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
     refImages.length === 0 ? "generate" : paintedMaskDataUrl ? "inpaint" : "edit";
   const tool = STUDIO_TOOLS[activeToolId];
   const hasRefs = refImages.length > 0;
+  const isEffectiveRandom = !props.advanced || props.randomize;
+  const effectiveCount = isEffectiveRandom ? props.batchCount : 1;
 
   const toolIcon =
     activeToolId === "inpaint" ? (
@@ -178,7 +179,6 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           gap: 2,
         }}
       >
-        {/* Full-width Basic / Advanced Mode Selector */}
         <ModeSegmentedToggle
           advanced={props.advanced}
           onChange={props.onAdvancedChange}
@@ -200,40 +200,27 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           onChange={(e) => props.onPromptChange(e.target.value)}
         />
 
-        <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-          <FormControl fullWidth size="small">
-            <InputLabel>Model</InputLabel>
-            <Select
-              value={props.model}
-              onChange={(e) => props.onModelChange(e.target.value)}
-              label="Model"
-            >
-              {props.imageModels.length === 0 ? (
-                <MenuItem disabled>No image models configured</MenuItem>
-              ) : (
-                props.imageModels.map((m) => (
-                  <MenuItem key={m.name} value={m.name}>
-                    {m.name}
-                  </MenuItem>
-                ))
-              )}
-            </Select>
-          </FormControl>
+        {/* Full-Width Model Selector */}
+        <FormControl fullWidth size="small">
+          <InputLabel>Model</InputLabel>
+          <Select
+            value={props.model}
+            onChange={(e) => props.onModelChange(e.target.value)}
+            label="Model"
+          >
+            {props.imageModels.length === 0 ? (
+              <MenuItem disabled>No image models configured</MenuItem>
+            ) : (
+              props.imageModels.map((m) => (
+                <MenuItem key={m.name} value={m.name}>
+                  {m.name}
+                </MenuItem>
+              ))
+            )}
+          </Select>
+        </FormControl>
 
-          <FormControl fullWidth size="small">
-            <InputLabel>Quality</InputLabel>
-            <Select
-              value={props.quality}
-              onChange={(e) => props.onQualityChange(e.target.value as QualityTier)}
-              label="Quality"
-            >
-              <MenuItem value="rough">Rough</MenuItem>
-              <MenuItem value="standard">Standard</MenuItem>
-              <MenuItem value="max">Max</MenuItem>
-            </Select>
-          </FormControl>
-        </Box>
-
+        {/* Dimensions (Text-to-Image) */}
         {!hasRefs && (
           <SizeSelectorControl
             width={props.width}
@@ -243,6 +230,61 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           />
         )}
 
+        {/* Batch Count (1-4 sequential queue whenever seed is random) */}
+        {isEffectiveRandom && (
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, display: "block" }}>
+                Images to generate
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.7rem" }}>
+                Queued sequentially with unique random seeds
+              </Typography>
+            </Box>
+            <Box
+              role="group"
+              aria-label="Number of images"
+              sx={{
+                display: "inline-grid",
+                gridTemplateColumns: "repeat(4, 34px)",
+                p: "2px",
+                borderRadius: "9999px",
+                border: "1px solid",
+                borderColor: "divider",
+                bgcolor: "action.hover",
+              }}
+            >
+              {[1, 2, 3, 4].map((n) => {
+                const active = props.batchCount === n;
+                return (
+                  <Box
+                    key={n}
+                    component="button"
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => props.onBatchCountChange(n)}
+                    sx={{
+                      height: 28,
+                      borderRadius: "9999px",
+                      border: "none",
+                      bgcolor: active ? "primary.main" : "transparent",
+                      color: active ? "primary.contrastText" : "text.secondary",
+                      cursor: "pointer",
+                      fontSize: "0.8rem",
+                      fontWeight: 600,
+                      fontFamily: "inherit",
+                      transition: "all 140ms ease",
+                    }}
+                  >
+                    {n}
+                  </Box>
+                );
+              })}
+            </Box>
+          </Box>
+        )}
+
+        {/* Reference Images & Cutout Mask */}
         <ReferenceImagesSection
           refImages={refImages}
           paintedMaskDataUrl={paintedMaskDataUrl}
@@ -253,151 +295,35 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           onClearMask={props.onClearMask}
         />
 
+        {/* Advanced Controls (Quality+Steps, Guidance slider, Seed, LoRA, Mask Dilate/Feather) */}
         <Collapse in={props.advanced} unmountOnExit={false}>
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 0.5 }}>
-            <TextField
-              multiline
-              minRows={2}
-              maxRows={4}
-              fullWidth
-              size="small"
-              label="Negative prompt (optional)"
-              value={props.negativePrompt}
-              onChange={(e) => props.onNegativePromptChange(e.target.value)}
-            />
-
-            <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-              <TextField
-                type="number"
-                size="small"
-                label="Steps"
-                value={props.steps}
-                onChange={(e) => {
-                  const v = Number(e.target.value) || 1;
-                  props.onStepsChange(Math.max(1, Math.min(200, v)));
-                }}
-              />
-              <TextField
-                type="number"
-                size="small"
-                label="Guidance"
-                slotProps={{
-                  htmlInput: { step: 0.1 },
-                  input: {
-                    endAdornment: (
-                      <Tooltip title="Controls how strictly the model follows your prompt vs. taking creative freedom (lower = softer/freer, higher = stricter).">
-                        <HelpOutlineIcon
-                          sx={{ fontSize: 16, color: "text.secondary", cursor: "help" }}
-                        />
-                      </Tooltip>
-                    ),
-                  },
-                }}
-                value={props.guidance}
-                onChange={(e) => props.onGuidanceChange(Number(e.target.value) || 0)}
-              />
-            </Box>
-
-            {/* Seed (Advanced only — Basic mode is always random) */}
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>
-              <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500 }}>
-                  Seed
-                </Typography>
-                <SegmentedPillToggle
-                  leftLabel="Random"
-                  rightLabel="Fixed"
-                  value={props.randomize ? "left" : "right"}
-                  onChange={(side) => props.onRandomizeChange(side === "left")}
-                  ariaLabel="Seed mode"
-                />
-              </Box>
-              {!props.randomize && (
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                  <TextField
-                    type="number"
-                    size="small"
-                    label="Fixed seed"
-                    fullWidth
-                    value={props.seed}
-                    onChange={(e) => props.onSeedChange(Number(e.target.value) || 0)}
-                  />
-                  <Tooltip title="Roll random seed">
-                    <IconButton onClick={props.onRollSeed} aria-label="Roll new seed">
-                      <CasinoIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                </Box>
-              )}
-            </Box>
-
-            <FormControl fullWidth size="small">
-              <InputLabel>LoRA</InputLabel>
-              <Select
-                value={props.lora}
-                onChange={(e) => props.onLoraChange(e.target.value)}
-                label="LoRA"
-                disabled={props.loras.length === 0}
-              >
-                <MenuItem value="">(none)</MenuItem>
-                {props.loras.map((l) => (
-                  <MenuItem key={l} value={l}>
-                    {l}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-
-            {props.lora && (
-              <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-                <Typography variant="caption" sx={{ flexShrink: 0 }}>
-                  LoRA scale
-                </Typography>
-                <Slider
-                  size="small"
-                  value={props.loraScale}
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  onChange={(_, v) => props.onLoraScaleChange(v as number)}
-                />
-                <Typography variant="caption" sx={{ fontFamily: "monospace", width: 34 }}>
-                  {props.loraScale.toFixed(2)}
-                </Typography>
-              </Box>
-            )}
-
-            {paintedMaskDataUrl && (
-              <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-                <Box>
-                  <Typography variant="caption" color="text.secondary">
-                    Mask dilate: {props.maskDilate}px
-                  </Typography>
-                  <Slider
-                    size="small"
-                    value={props.maskDilate}
-                    min={0}
-                    max={32}
-                    step={1}
-                    onChange={(_, v) => props.onMaskDilateChange(v as number)}
-                  />
-                </Box>
-                <Box>
-                  <Typography variant="caption" color="text.secondary">
-                    Mask feather: {props.maskFeather}px
-                  </Typography>
-                  <Slider
-                    size="small"
-                    value={props.maskFeather}
-                    min={0}
-                    max={64}
-                    step={1}
-                    onChange={(_, v) => props.onMaskFeatherChange(v as number)}
-                  />
-                </Box>
-              </Box>
-            )}
-          </Box>
+          <AdvancedParamsSection
+            negativePrompt={props.negativePrompt}
+            onNegativePromptChange={props.onNegativePromptChange}
+            matchedQuality={props.matchedQuality}
+            onQualityChange={props.onQualityChange}
+            steps={props.steps}
+            onStepsChange={props.onStepsChange}
+            guidance={props.guidance}
+            onGuidanceChange={props.onGuidanceChange}
+            seed={props.seed}
+            randomize={props.randomize}
+            reusedSeed={props.reusedSeed}
+            onSeedChange={props.onSeedChange}
+            onRandomizeChange={props.onRandomizeChange}
+            onRollSeed={props.onRollSeed}
+            onLockReusedSeed={props.onLockReusedSeed}
+            loras={props.loras}
+            lora={props.lora}
+            loraScale={props.loraScale}
+            onLoraChange={props.onLoraChange}
+            onLoraScaleChange={props.onLoraScaleChange}
+            hasMask={Boolean(paintedMaskDataUrl)}
+            maskDilate={props.maskDilate}
+            maskFeather={props.maskFeather}
+            onMaskDilateChange={props.onMaskDilateChange}
+            onMaskFeatherChange={props.onMaskFeatherChange}
+          />
         </Collapse>
 
         {props.apiError && (
@@ -446,7 +372,11 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
             onClick={props.onGenerate}
             sx={{ fontWeight: 600 }}
           >
-            {props.generating ? "Generating..." : tool.submitLabel}
+            {props.generating
+              ? props.activeBatchProgress || "Generating..."
+              : effectiveCount > 1
+                ? `${tool.submitLabel} (${effectiveCount})`
+                : tool.submitLabel}
           </Button>
 
           {props.generating && (

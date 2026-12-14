@@ -9,6 +9,11 @@ import { getModelInfo } from "../utils/serverHealth";
 import { requireAuth, SessionRequest } from "../middleware/auth";
 import { mintGatewayRequestId } from "../utils/requestRegistry";
 import {
+  cancelImageJobForUser,
+  listImageJobsForUser,
+  startImageJob,
+} from "../utils/imageJobManager";
+import {
   saveMediaAsset,
   getMediaAssetForUser,
   listMediaAssetsForUser,
@@ -103,8 +108,12 @@ function proxyImageRequest(
   body: Record<string, unknown>,
   gatewayRequestId: string,
   timeoutMs: number = 600_000,
+  signal?: AbortSignal,
 ): Promise<{ statusCode: number; json: UpstreamImageResponse }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      return reject(new Error("Request aborted"));
+    }
     const url = `${baseUrl}${path}`;
     const urlObj = new URL(url);
     const payload = JSON.stringify(body);
@@ -127,6 +136,7 @@ function proxyImageRequest(
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
+          signal?.removeEventListener("abort", onAbort);
           try {
             const raw = Buffer.concat(chunks).toString("utf8");
             const json = raw ? JSON.parse(raw) : {};
@@ -135,12 +145,25 @@ function proxyImageRequest(
             reject(parseErr);
           }
         });
-        res.on("error", reject);
+        res.on("error", (err) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        });
       },
     );
 
-    req.on("error", reject);
+    const onAbort = () => {
+      req.destroy();
+      reject(new Error("Request aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    req.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
     req.on("timeout", () => {
+      signal?.removeEventListener("abort", onAbort);
       req.destroy();
       reject(new Error(`Upstream image request timed out after ${timeoutMs}ms`));
     });
@@ -495,6 +518,158 @@ router.post(
     }
   },
 );
+
+/* ------------------------------------------------------------------ */
+/* Server-side async image jobs (survive refresh & run 1..4 batches)   */
+/* ------------------------------------------------------------------ */
+
+router.get("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+  return res.json({ jobs: listImageJobsForUser(userId) });
+});
+
+router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const {
+      kind,
+      model,
+      prompt,
+      negative_prompt,
+      width,
+      height,
+      steps,
+      guidance_scale,
+      seed,
+      randomize,
+      count,
+      lora,
+      lora_scale,
+      images,
+      mask,
+      mask_dilate_px,
+      mask_feather_px,
+    } = req.body as Record<string, unknown> & {
+      kind?: "generate" | "edit";
+      model?: string;
+      prompt?: string;
+      negative_prompt?: string;
+      width?: number;
+      height?: number;
+      steps?: number;
+      guidance_scale?: number;
+      seed?: number;
+      randomize?: boolean;
+      count?: number;
+      lora?: string;
+      lora_scale?: number;
+      images?: (string | { assetId?: string; dataUrl?: string })[];
+      mask?: string | { assetId?: string };
+      mask_dilate_px?: number;
+      mask_feather_px?: number;
+    };
+
+    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+      return res.status(400).json({ error: "`prompt` is required" });
+    }
+
+    const resolved = selectImageModel(model);
+    if (!resolved) {
+      return res.status(503).json({
+        error: "No image-capable model is configured on this gateway",
+      });
+    }
+
+    const effectiveKind: "generate" | "edit" =
+      kind === "edit" || (Array.isArray(images) && images.length > 0)
+        ? "edit"
+        : "generate";
+
+    const resolvedImages: string[] = [];
+    if (effectiveKind === "edit") {
+      for (const img of images || []) {
+        if (typeof img === "string") {
+          resolvedImages.push(img.replace(/^data:.*?;base64,/, ""));
+        } else if (img?.assetId) {
+          const found = getMediaAssetForUser(img.assetId, userId);
+          if (!found) {
+            return res
+              .status(404)
+              .json({ error: `Image asset ${img.assetId} not found` });
+          }
+          resolvedImages.push(fs.readFileSync(found.diskPath).toString("base64"));
+        } else if (img?.dataUrl) {
+          resolvedImages.push(img.dataUrl.replace(/^data:.*?;base64,/, ""));
+        }
+      }
+    }
+
+    let resolvedMask: string | undefined;
+    if (typeof mask === "string" && mask) {
+      resolvedMask = mask.replace(/^data:.*?;base64,/, "");
+    } else if (mask && typeof mask === "object" && mask.assetId) {
+      const found = getMediaAssetForUser(mask.assetId, userId);
+      if (found) {
+        resolvedMask = fs.readFileSync(found.diskPath).toString("base64");
+      }
+    }
+
+    const job = startImageJob({
+      userId,
+      kind: effectiveKind,
+      modelName: resolved.modelName,
+      baseUrl: resolved.baseUrl,
+      prompt: prompt.trim(),
+      negativePrompt: typeof negative_prompt === "string" ? negative_prompt : undefined,
+      width: typeof width === "number" ? width : undefined,
+      height: typeof height === "number" ? height : undefined,
+      steps: typeof steps === "number" ? steps : undefined,
+      guidanceScale: typeof guidance_scale === "number" ? guidance_scale : undefined,
+      seed: typeof seed === "number" ? seed : undefined,
+      randomize: randomize !== false,
+      count: typeof count === "number" ? count : 1,
+      lora: typeof lora === "string" && lora ? lora : undefined,
+      loraScale: typeof lora_scale === "number" ? lora_scale : undefined,
+      resolvedImages,
+      resolvedMask,
+      maskDilatePx: typeof mask_dilate_px === "number" ? mask_dilate_px : undefined,
+      maskFeatherPx: typeof mask_feather_px === "number" ? mask_feather_px : undefined,
+      executeUpstream: (upstreamPath, body, gatewayRequestId, signal) =>
+        proxyImageRequest(
+          resolved.baseUrl,
+          upstreamPath,
+          body,
+          gatewayRequestId,
+          600_000,
+          signal,
+        ),
+    });
+
+    return res.status(202).json({ job });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("Error starting image job:", msg);
+    return res.status(500).json({ error: msg });
+  }
+});
+
+router.post("/jobs/:jobId/cancel", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+  const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+  const result = cancelImageJobForUser(jobId, userId);
+  if (!result) {
+    return res.status(404).json({ error: "Image job not found" });
+  }
+  return res.json({
+    job: result.job,
+    gatewayRequestId: result.gatewayRequestId,
+  });
+});
 
 /* ------------------------------------------------------------------ */
 /* POST /api/images/upload — Save studio photo upload(s) to gallery    */

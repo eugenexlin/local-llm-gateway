@@ -25,6 +25,7 @@ interface GalleryDateSectionProps {
   pickedAssetIds: Set<string>;
   dimensionOverrides: Record<string, { width: number; height: number }>;
   shimmer?: ShimmerPlaceholder | null;
+  onShimmerClick?: () => void;
   onToggleGroup: (assetIds: string[]) => void;
   onTileClick: (asset: GalleryAsset, flatIndex: number, e: React.MouseEvent) => void;
   onCheckClick: (asset: GalleryAsset, flatIndex: number, e: React.MouseEvent) => void;
@@ -54,6 +55,7 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
   pickedAssetIds,
   dimensionOverrides,
   shimmer,
+  onShimmerClick,
   onToggleGroup,
   onTileClick,
   onCheckClick,
@@ -107,6 +109,16 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
   const renderShimmerBox = (w?: number, h?: number, isSquare?: boolean, text?: string) => (
     <Box
       key="__shimmer__"
+      role="button"
+      tabIndex={0}
+      aria-label="Open active generation"
+      onClick={() => onShimmerClick?.()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onShimmerClick?.();
+        }
+      }}
       sx={{
         position: "relative",
         width: isSquare ? "100%" : w,
@@ -115,10 +127,15 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
         borderRadius: isSquare ? 0 : "2px",
         overflow: "hidden",
         bgcolor: "action.hover",
+        cursor: "pointer",
+        "&:hover .shimmer-overlay": {
+          bgcolor: "rgba(0, 0, 0, 0.34)",
+        },
       }}
     >
       <Skeleton variant="rectangular" width="100%" height="100%" animation="wave" />
       <Box
+        className="shimmer-overlay"
         sx={{
           position: "absolute",
           inset: 0,
@@ -130,6 +147,7 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
           px: 1,
           textAlign: "center",
           bgcolor: "rgba(0, 0, 0, 0.22)",
+          transition: "background-color 140ms ease",
         }}
       >
         <CircularProgress size={22} sx={{ color: "primary.light" }} />
