@@ -1,6 +1,6 @@
 import express, { Request, Response } from "express";
 import * as database from "../database";
-import { generateApiKey, hashApiKey } from "../utils/hash";
+import { extractKeyPrefix, generateApiKey, hashApiKey } from "../utils/hash";
 
 const router = express.Router();
 
@@ -31,11 +31,13 @@ router.post("/", (req: any, res: Response) => {
     const id = crypto.randomUUID();
     const rawApiKey = generateApiKey();
     const hashedKey = hashApiKey(rawApiKey);
+    const keyPrefix = extractKeyPrefix(rawApiKey);
 
     database.createApiKey({
       id,
       name,
       key_hash: hashedKey,
+      key_prefix: keyPrefix,
       description: description || null,
       user_id: userId,
     });
@@ -45,9 +47,11 @@ router.post("/", (req: any, res: Response) => {
       name,
       description: description || null,
       api_key: rawApiKey,
+      key_prefix: keyPrefix,
       created_at: new Date().toISOString(),
       user_id: userId,
       is_active: 1,
+      last_used_at: null,
     });
   } catch (error) {
     console.error("Error creating API key:", error);
@@ -75,14 +79,16 @@ router.get("/", (req: SessionRequest, res: Response) => {
     });
     
     res.json(
-      keysWithMetrics.map(({ id, name, description, created_at, user_id, is_active, revoked_at, has_metrics }) => ({
+      keysWithMetrics.map(({ id, name, key_prefix, description, created_at, user_id, is_active, revoked_at, last_used_at, has_metrics }) => ({
         id,
         name,
+        key_prefix: key_prefix ?? null,
         description,
         created_at,
         user_id,
         is_active,
         revoked_at,
+        last_used_at: last_used_at ?? null,
         has_metrics,
       })),
     );

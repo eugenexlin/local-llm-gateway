@@ -18,6 +18,7 @@ export interface ApiKey {
   id: string;
   name: string;
   key_hash?: string;
+  key_prefix?: string | null;
   api_key?: string;
   description?: string | null;
   user_id?: string | null;
@@ -169,6 +170,7 @@ function createSchema(): void {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       key_hash TEXT NOT NULL UNIQUE,
+      key_prefix TEXT DEFAULT NULL,
       description TEXT,
       user_id TEXT,
       created_at TEXT NOT NULL,
@@ -195,6 +197,7 @@ function createSchema(): void {
   `);
 
   // Migrate: add timing columns if they don't exist (safe, no data loss)
+  try { db!.exec(`ALTER TABLE api_keys ADD COLUMN key_prefix TEXT DEFAULT NULL`); } catch {}
   try { db!.exec(`ALTER TABLE usage_logs ADD COLUMN ttft_ms INTEGER DEFAULT NULL`); } catch {}
   try { db!.exec(`ALTER TABLE usage_logs ADD COLUMN stream_duration_ms INTEGER DEFAULT NULL`); } catch {}
   try { db!.exec(`ALTER TABLE usage_logs ADD COLUMN model TEXT DEFAULT ''`); } catch {}
@@ -265,19 +268,21 @@ function createSchema(): void {
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_conversation ON media_assets(conversation_id)`);
 }
 
-export function createApiKey({ id, name, key_hash, description, user_id }: {
+export function createApiKey({ id, name, key_hash, key_prefix, description, user_id }: {
   id: string;
   name: string;
   key_hash: string;
+  key_prefix?: string | null;
   description?: string | null;
   user_id?: string | null;
 }): void {
   db!.prepare(
-    'INSERT INTO api_keys (id, name, key_hash, description, user_id, created_at, is_active) VALUES (:id, :name, :key_hash, :description, :user_id, :created_at, 1)'
+    'INSERT INTO api_keys (id, name, key_hash, key_prefix, description, user_id, created_at, is_active) VALUES (:id, :name, :key_hash, :key_prefix, :description, :user_id, :created_at, 1)'
   ).run({
     id,
     name,
     key_hash,
+    key_prefix: key_prefix || null,
     description: description || null,
     user_id: user_id || null,
     created_at: new Date().toISOString(),
@@ -309,18 +314,20 @@ export function getApiKeyById(id: string): {
 export function getApiKeysByUserId(userId: string, showRevoked = false): Array<{
   id: string;
   name: string;
+  key_prefix: string | null;
   description: string | null;
   created_at: string;
   user_id: string | null;
   is_active: number;
   revoked_at: string | null;
+  last_used_at: string | null;
 }> {
   const whereClause = showRevoked 
     ? 'user_id = ?' 
     : 'is_active = 1 AND user_id = ?';
   const params = showRevoked ? [userId] : [1, userId];
   
-  return db!.prepare(`SELECT id, name, description, created_at, user_id, is_active, revoked_at FROM api_keys WHERE ${whereClause} ORDER BY created_at DESC`).all(params) as any;
+  return db!.prepare(`SELECT id, name, key_prefix, description, created_at, user_id, is_active, revoked_at, last_used_at FROM api_keys WHERE ${whereClause} ORDER BY created_at DESC`).all(params) as any;
 }
 
 export function checkApiKeyHasMetrics(apiKeyId: string): boolean {
@@ -345,6 +352,10 @@ export function updateApiKeyName(id: string, name: string): void {
 
 export function updateApiKeyDescription(id: string, description: string | null): void {
   db!.prepare('UPDATE api_keys SET description = ? WHERE id = ?').run(description, id);
+}
+
+export function updateApiKeyPrefix(id: string, keyPrefix: string): void {
+  db!.prepare('UPDATE api_keys SET key_prefix = ? WHERE id = ? AND key_prefix IS NULL').run(keyPrefix, id);
 }
 
 export function findUserByEmail(email: string): User | null {
@@ -420,13 +431,14 @@ export function getApiKeysByUserIdFilter(userId: string, showRevoked = false): A
 export function validateApiKey(keyHash: string): {
   id: string;
   name: string;
+  key_prefix: string | null;
   user_id: string | null;
   created_at: string;
   is_active: number;
   last_used_at: string | null;
 } | null {
   return db!.prepare(
-    'SELECT id, name, user_id, created_at, is_active, last_used_at FROM api_keys WHERE key_hash = ? AND is_active = 1'
+    'SELECT id, name, key_prefix, user_id, created_at, is_active, last_used_at FROM api_keys WHERE key_hash = ? AND is_active = 1'
   ).get(keyHash) as any;
 }
 
@@ -1295,6 +1307,7 @@ export default {
   permanentlyDeleteApiKey,
   updateApiKeyName,
   updateApiKeyDescription,
+  updateApiKeyPrefix,
   checkApiKeyHasMetrics,
   validateApiKey,
   logUsage,

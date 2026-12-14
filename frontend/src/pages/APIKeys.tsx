@@ -27,11 +27,39 @@ import {
   Checkbox,
   FormControlLabel,
   TextareaAutosize,
+  Tooltip,
   useMediaQuery,
 } from "@mui/material";
 import { ApiKey } from "../models/ApiKey";
 import theme from "../theme";
 import { halfFadeColor } from "../utils/styles";
+
+function formatKeyPreview(key: ApiKey): string {
+  if (key.key_prefix) {
+    return `${key.key_prefix}••••••••••••`;
+  }
+  if (key.api_key) {
+    const match = key.api_key.slice(0, 8).match(/[_-]/);
+    const prefixLen = match && match.index !== undefined ? match.index + 5 : 4;
+    return `${key.api_key.slice(0, prefixLen)}••••••••••••`;
+  }
+  return "••••••••••••••••";
+}
+
+function formatLastUsed(iso: string | null | undefined): string {
+  if (!iso) return "Never";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "Never";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
 
 function APIKeys() {
   const { user } = useAuth();
@@ -490,27 +518,49 @@ function APIKeys() {
                     direction="row"
                     spacing={1.5}
                     alignItems="center"
+                    flexWrap="wrap"
+                    useFlexGap
                     sx={{ mb: 1 }}
                   >
-                    <Paper
-                      variant="outlined"
-                      sx={{
-                        p: 0.75,
-                        borderRadius: 1,
-                        fontFamily: "monospace",
-                        fontSize: "12px",
-                        color: halfFadeColor,
-                      }}
+                    <Tooltip
+                      title={
+                        key.key_prefix || key.api_key
+                          ? "First 4 characters after the key prefix"
+                          : "Key prefix will appear automatically on next API use"
+                      }
                     >
-                      {key.api_key
-                        ? `${key.api_key.substring(0, 16)}...${key.api_key.slice(-8)}`
-                        : "••••••••••••••••"}
-                    </Paper>
+                      <Paper
+                        variant="outlined"
+                        sx={{
+                          p: 0.75,
+                          borderRadius: 1,
+                          fontFamily: "monospace",
+                          fontSize: "12px",
+                          color: halfFadeColor,
+                        }}
+                      >
+                        {formatKeyPreview(key)}
+                      </Paper>
+                    </Tooltip>
                     <Chip
                       label={`Created: ${new Date(key.created_at).toLocaleDateString()}`}
                       size="small"
                       sx={{ fontSize: "12px" }}
                     />
+                    <Tooltip
+                      title={
+                        key.last_used_at
+                          ? new Date(key.last_used_at).toLocaleString()
+                          : "No requests recorded yet"
+                      }
+                    >
+                      <Chip
+                        label={`Last used: ${formatLastUsed(key.last_used_at)}`}
+                        size="small"
+                        variant={key.last_used_at ? "filled" : "outlined"}
+                        sx={{ fontSize: "12px" }}
+                      />
+                    </Tooltip>
                   </Stack>
                   <Chip
                     label={`ID: ${key.id}`}

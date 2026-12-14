@@ -156,7 +156,7 @@ const ApiKeyDropdown: React.FC<ApiKeyDropdownProps> = ({
                       variant="caption"
                       sx={{ color: halfFadeColor, fontFamily: "monospace" }}
                     >
-                      {key.id}
+                      {key.key_prefix ? `${key.key_prefix}••••` : key.id}
                     </Typography>
                   </Box>
                   {selectedKeyId === key.id && (

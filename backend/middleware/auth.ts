@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as database from '../database';
-import { hashKey } from '../utils/hash';
+import { extractKeyPrefix, hashKey } from '../utils/hash';
 
 export interface ExtendedRequest extends Request {
   apiKeyId?: string;
@@ -14,32 +14,38 @@ export interface SessionRequest extends Request {
   user?: any;
 }
 
+function tryAttachRawKey(req: ExtendedRequest, rawKey: string): boolean {
+  const keyHash = hashKey(rawKey);
+  const keyData = database.validateApiKey(keyHash);
+
+  if (!keyData) {
+    return false;
+  }
+
+  if (!keyData.key_prefix && typeof database.updateApiKeyPrefix === 'function') {
+    const prefix = extractKeyPrefix(rawKey);
+    database.updateApiKeyPrefix(keyData.id, prefix);
+    keyData.key_prefix = prefix;
+  }
+
+  req.apiKeyId = keyData.id;
+  req.apiKeyHash = keyHash;
+  req.keyData = keyData;
+  return true;
+}
+
 function attachApiKeyFromRequest(req: ExtendedRequest): boolean {
   // Check X-API-Key header first
   const xApiKey = req.headers['x-api-key'];
-  if (xApiKey && typeof xApiKey === 'string') {
-    const keyHash = hashKey(xApiKey);
-    const keyData = database.validateApiKey(keyHash);
-
-    if (keyData) {
-      req.apiKeyId = keyData.id;
-      req.apiKeyHash = keyHash;
-      req.keyData = keyData;
-      return true;
-    }
+  if (xApiKey && typeof xApiKey === 'string' && tryAttachRawKey(req, xApiKey)) {
+    return true;
   }
 
   // Check Authorization header with Bearer token
   const authHeader = req.headers.authorization;
   if (authHeader && typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
     const bearerKey = authHeader.substring(7);
-    const keyHash = hashKey(bearerKey);
-    const keyData = database.validateApiKey(keyHash);
-
-    if (keyData) {
-      req.apiKeyId = keyData.id;
-      req.apiKeyHash = keyHash;
-      req.keyData = keyData;
+    if (tryAttachRawKey(req, bearerKey)) {
       return true;
     }
   }
