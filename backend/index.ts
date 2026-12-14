@@ -7,7 +7,6 @@ import * as crypto from 'crypto';
 import 'dotenv/config';
 
 import * as database from './database';
-import { validateApiKey } from './middleware/auth';
 import apiKeys from './routes/apiKeys';
 import metrics from './routes/metrics';
 import proxy from './routes/proxy';
@@ -116,7 +115,7 @@ app.use('/v1', (req, res, next) => {
     console.log(`${req.method} ${req.path} | Query: ${JSON.stringify(req.query)}`);
   }
   next();
-}, validateApiKey, proxy);
+}, proxy);
 
 // Session Auth Routes
 app.get('/auth/session', (req: SessionRequest, res: Response) => {

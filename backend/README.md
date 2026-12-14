@@ -25,9 +25,28 @@ Access API at: http://localhost:3000
 
 ### Proxy (OpenAI API compatible)
 
-- `POST /v1/chat/completions` - Forward chat completion requests
-- `GET /v1/models` - List available models
-- Any `/v1/*` path is proxied to the LLM provider (requires API key)
+**Public / Discovery (no API key required):**
+- `GET /v1/models` - Consolidated list of available models across all configured servers (includes `type`, `loras`, `max_model_len`, `meta.n_ctx`)
+- `GET /v1/models/:modelId` - Metadata for a single model
+- `GET /v1/health` - Consolidated gateway and per-server/model health summary (strips internal LAN URLs)
+
+**Telemetry (optional API key — anonymous callers receive job-redacted busy slots; valid API keys unredact only their own jobs):**
+- `GET /v1/telemetry` - Always returns `{ object: "list", data: [...] }` with each discovered `flex-rocm-inference` instance wrapping its unmodified (job-sanitized) upstream `telemetry` snapshot (`?live=true` forces an immediate upstream refresh)
+- `GET /v1/models/:modelId/telemetry` - Resolves the `flex-rocm-inference` instance backing `:modelId` and returns the exact top-level `FlexTelemetrySnapshot` (job-sanitized; returns `404` if not backed by a flex instance)
+
+**Inference & Job Control (API key required via `Authorization: Bearer <key>` or `X-API-Key: <key>`):**
+- `POST /v1/chat/completions` - Chat completions
+- `POST /v1/completions` - Legacy text completions
+- `POST /v1/embeddings` - Embeddings
+- `POST /v1/responses` - Responses API
+- `POST /v1/images/generations` - Image generation (JSON)
+- `POST /v1/images/edits` - Image editing / inpainting (JSON or `multipart/form-data`)
+- `POST /v1/images/variations` - Image variations
+- `POST /v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/audio/speech` - Audio endpoints
+- `POST /v1/rerank`, `/v1/tokenize`, `/v1/detokenize` - Utility inference endpoints
+- `POST /v1/jobs/:requestId/cancel` / `DELETE /v1/jobs/:requestId` - Cancel an active or queued job owned by the API key's user (cross-user cancels return `404`)
+
+Control endpoints such as `/v1/switch` and `/v1/cache/purge` are blocked on `/v1/*` and remain session-authenticated under `/api/flex-telemetry/*`.
 
 ### Metrics & Usage (`/api/metrics/*`)
 
@@ -68,9 +87,16 @@ Access API at: http://localhost:3000
 ```bash
 # Health check
 curl http://localhost:3000/health
+curl http://localhost:3000/v1/health
 
-# List models (requires API key)
-curl http://localhost:3000/v1/models -H "Authorization: Bearer lf_your_key"
+# List models (public, no API key required)
+curl http://localhost:3000/v1/models
+
+# Consolidated telemetry list (public; pass API key to unredact your own jobs)
+curl http://localhost:3000/v1/telemetry
+
+# Exact upstream telemetry schema for the instance backing a specific model
+curl http://localhost:3000/v1/models/qwen3/telemetry -H "Authorization: Bearer lf_your_key"
 ```
 
 ## Client Integration

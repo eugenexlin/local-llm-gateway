@@ -14,15 +14,7 @@ export interface SessionRequest extends Request {
   user?: any;
 }
 
-function validateApiKey(req: ExtendedRequest, res: Response, next: NextFunction): void {
-  if (!database.isReady()) {
-    res.status(503).json({
-      error: 'Service unavailable',
-      message: 'Database not initialized'
-    });
-    return;
-  }
-
+function attachApiKeyFromRequest(req: ExtendedRequest): boolean {
   // Check X-API-Key header first
   const xApiKey = req.headers['x-api-key'];
   if (xApiKey && typeof xApiKey === 'string') {
@@ -33,7 +25,7 @@ function validateApiKey(req: ExtendedRequest, res: Response, next: NextFunction)
       req.apiKeyId = keyData.id;
       req.apiKeyHash = keyHash;
       req.keyData = keyData;
-      return next();
+      return true;
     }
   }
 
@@ -48,14 +40,39 @@ function validateApiKey(req: ExtendedRequest, res: Response, next: NextFunction)
       req.apiKeyId = keyData.id;
       req.apiKeyHash = keyHash;
       req.keyData = keyData;
-      return next();
+      return true;
     }
+  }
+
+  return false;
+}
+
+function validateApiKey(req: ExtendedRequest, res: Response, next: NextFunction): void {
+  if (!database.isReady()) {
+    res.status(503).json({
+      error: 'Service unavailable',
+      message: 'Database not initialized'
+    });
+    return;
+  }
+
+  if (attachApiKeyFromRequest(req)) {
+    return next();
   }
 
   res.status(401).json({
     error: 'API key required',
     message: 'Please provide an API key using either: Authorization: Bearer <key> or X-API-Key: <key>'
   });
+}
+
+// Middleware that attaches API key info when a valid key is provided,
+// but allows unauthenticated (or unrecognized-key) callers to proceed anonymously.
+function optionalApiKey(req: ExtendedRequest, _res: Response, next: NextFunction): void {
+  if (database.isReady()) {
+    attachApiKeyFromRequest(req);
+  }
+  next();
 }
 
 // Middleware to ensure request is authenticated via session
@@ -70,4 +87,4 @@ function requireAuth(req: SessionRequest, res: Response, next: NextFunction): vo
   next();
 }
 
-export { validateApiKey, requireAuth };
+export { validateApiKey, optionalApiKey, requireAuth };
