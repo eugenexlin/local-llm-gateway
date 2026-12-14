@@ -104,7 +104,10 @@ interface ChatContextType {
   chatSettings: ChatSettings;
   setChatSettings: (settings: Partial<ChatSettings>) => void;
   availableModels: string[];
-  sendMessage: (content: string) => void;
+  sendMessage: (content: string, attachments?: ChatMessageItem["attachments"]) => void;
+  generateImageInline: (opts: { prompt: string; conversationId?: string; model?: string } & Record<string, unknown>) => Promise<void>;
+  editImageInline: (opts: { images: any[]; prompt: string; mask?: string; conversationId?: string } & Record<string, unknown>) => Promise<void>;
+  attachFileToConversation: (file: File, conversationId: string) => Promise<{ assetId: string; url: string; mimeType: string; width: number | null; height: number | null }>;
   revertToMessage: (index: number) => void;
   forkConversation: (index: number) => string;
   createConversation: () => void;
@@ -812,7 +815,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sendMessage = useCallback(
-    async (content: string) => {
+    async (content: string, attachments?: ChatMessageItem["attachments"]) => {
       if (!content.trim() || isLoading || !selectedKeyId) {
         return;
       }
@@ -821,6 +824,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         role: "user",
         content: content.trim(),
         timestamp: Date.now(),
+        ...(attachments?.length ? { attachments } : {}),
       };
 
       let convId = activeConversationId;
@@ -1214,6 +1218,105 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
   }, [activeConversationId, archiveConversation]);
 
+  /** Appends an assistant message with attached images to the active conv. */
+  const appendImageMessage = useCallback(
+    (convId: string, assets: Array<{ assetId: string; url: string; width?: number | null; height?: number | null }>) => {
+      setConversations((prev) => {
+        const conv = prev[convId];
+        if (!conv) return prev;
+        const next: ChatMessageItem = {
+          role: "assistant",
+          content: `Generated ${assets.length} image${assets.length === 1 ? "" : "s"}.`,
+          timestamp: Date.now(),
+          attachments: assets.map((a) => ({
+            assetId: a.assetId,
+            url: a.url,
+            mimeType: "image/png",
+            width: a.width ?? null,
+            height: a.height ?? null,
+          })),
+        };
+        return { ...prev, [convId]: { ...conv, messages: [...conv.messages, next] } };
+      });
+    },
+    [],
+  );
+
+  /**
+   * P4.4 — Fire a text-to-image request against /api/images/generations with
+   * the current conversationId so the backend appends an `image_artifact`
+   * event. The returned assets are appended to the thread locally.
+   */
+  const generateImageInline = useCallback(
+    async (opts: { prompt: string; conversationId?: string; model?: string } & Record<string, unknown>) => {
+      const convId = opts.conversationId ?? activeConversationId;
+      if (!convId) throw new Error("No active conversation");
+      const res = await fetch(`${pubUrl}/api/images/generations`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...opts, conversationId: convId }),
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        throw new Error(`Image generation failed (${res.status}): ${t}`);
+      }
+      const data = (await res.json()) as any;
+      appendImageMessage(convId, data.assets || []);
+    },
+    [activeConversationId],
+  );
+
+  /**
+   * P4.4 — Same as generateImageInline but calls /api/images/edits.
+   */
+  const editImageInline = useCallback(
+    async (opts: { images: any[]; prompt: string; mask?: string; conversationId?: string } & Record<string, unknown>) => {
+      const convId = opts.conversationId ?? activeConversationId;
+      if (!convId) throw new Error("No active conversation");
+      const res = await fetch(`${pubUrl}/api/images/edits`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...opts, conversationId: convId }),
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        throw new Error(`Image edit failed (${res.status}): ${t}`);
+      }
+      const data = (await res.json()) as any;
+      appendImageMessage(convId, data.assets || []);
+    },
+    [activeConversationId],
+  );
+
+  /** Upload a File via POST /api/media and return its asset descriptor. */
+  const attachFileToConversation = useCallback(
+    async (file: File, conversationId: string) => {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onloadend = () => resolve(r.result as string);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+
+      const res = await fetch(`${pubUrl}/api/media`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "upload",
+          conversationId,
+          mimeType: file.type || "image/png",
+          data: b64,
+        }),
+      });
+      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+      return (await res.json()) as { assetId: string; url: string; mimeType: string; width: number | null; height: number | null };
+    },
+    [],
+  );
+
   const abortCurrentRequest = useCallback(() => {
     const reqIdToCancel = activeRequestIdRef.current;
     activeRequestIdRef.current = null;
@@ -1277,6 +1380,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         revertToMessage,
         forkConversation,
         sendMessage,
+        generateImageInline,
+        editImageInline,
+        attachFileToConversation,
         createConversation,
         switchConversation,
         archiveConversation,

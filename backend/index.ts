@@ -19,6 +19,7 @@ import { startStatsHistoryCollector, startRemoteStatsPolling } from './utils/sys
 import { startServerHealthChecks, getServerHealth } from './utils/serverHealth';
 import { startFlexTelemetryPolling } from './utils/flexTelemetry';
 import chat from './routes/chat';
+import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
 
@@ -109,6 +110,7 @@ app.use('/api/flex-telemetry', flexTelemetry);
 app.use('/api/conversations', conversations);
 app.use('/api/media', media);
 app.use('/api/chat', chat);
+app.use('/api/images', images);
 app.use('/v1', (req, res, next) => {
   if (process.env.SUPPRESS_CONSOLE !== 'true') {
     console.log(`${req.method} ${req.path} | Query: ${JSON.stringify(req.query)}`);

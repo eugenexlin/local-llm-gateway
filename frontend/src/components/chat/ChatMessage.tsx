@@ -20,6 +20,7 @@ import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import CallSplitIcon from "@mui/icons-material/CallSplit";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import RevertWarningDialog from "./RevertWarningDialog";
+import ImageAttachmentCard from "./ImageAttachmentCard";
 
 interface ChatMessageProps {
   message: ChatMessageItem;
@@ -535,6 +536,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           }}
         >
           {renderContent(message.content)}
+
+          {message.attachments && message.attachments.length > 0 && (
+            <ImageAttachmentCard attachments={message.attachments} variant={isUser ? "inline" : "artifact"} />
+          )}
 
           {isStreamingResponse && <ChatDots />}
         </Box>

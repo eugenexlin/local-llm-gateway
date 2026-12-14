@@ -16,6 +16,7 @@ import ServerStats from "./pages/ServerStats";
 import FlexTelemetry from "./pages/FlexTelemetry";
 import Models from "./pages/Models";
 import ChatPage from "./pages/ChatPage";
+import ImageStudio from "./pages/ImageStudio";
 import Login from "./pages/Login";
 import AuthCallback from "./pages/AuthCallback";
 import MainLayout from "./components/layout/MainLayout";
@@ -133,6 +134,7 @@ function AppContent() {
           <Route path="/flex-telemetry" element={<FlexTelemetry />} />
           <Route path="/models" element={<Models />} />
           <Route path="/chat" element={<ChatPage />} />
+          <Route path="/images" element={<ImageStudio />} />
         </Route>
         <Route path="*" element={<NotFoundRoute />} />
       </Routes>

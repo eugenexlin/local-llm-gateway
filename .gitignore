@@ -60,6 +60,9 @@ coverage/
 *.sqlite-shm
 *.sqlite-wal
 
+# image data files
+/backend/data/media/
+
 # Temporary files
 tmp/
 temp/

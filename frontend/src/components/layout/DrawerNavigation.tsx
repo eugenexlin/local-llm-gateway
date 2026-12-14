@@ -16,6 +16,7 @@ import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
 import MemoryIcon from "@mui/icons-material/Memory";
 import PolylineIcon from "@mui/icons-material/Polyline";
 import ChatIcon from "@mui/icons-material/Chat";
+import ImageIcon from "@mui/icons-material/Image";
 import MenuIcon from "@mui/icons-material/Menu";
 import LogoutIcon from "@mui/icons-material/Logout";
 import SettingsIcon from "@mui/icons-material/Settings";
@@ -113,6 +114,7 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
     { text: "Models", icon: <PolylineIcon />, path: "/models" },
     { text: "API Keys", icon: <KeyIcon />, path: "/api-keys" },
     { text: "Chat", icon: <ChatIcon />, path: "/chat" },
+    { text: "Images", icon: <ImageIcon />, path: "/images" },
   ];
 
   const showLabels = !collapsed || isMobile;
