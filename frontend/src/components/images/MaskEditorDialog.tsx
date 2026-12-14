@@ -1,28 +1,24 @@
-import React, { useRef, useEffect, useState, useCallback } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
   Box,
-  IconButton,
-  Tooltip,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Typography,
-  Slider,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
-import BrushIcon from "@mui/icons-material/Brush";
-import DeleteIcon from "@mui/icons-material/Delete";
-import UndoIcon from "@mui/icons-material/Undo";
-import InvertColorsIcon from "@mui/icons-material/InvertColors";
-import ZoomOutIcon from "@mui/icons-material/ZoomOut";
-import FitScreenIcon from "@mui/icons-material/FitScreen";
+import { useMaskCanvas, type MaskToolMode } from "../../hooks/useMaskCanvas";
+import { MaskEditorHeaderTools, MaskEditorSlidersBar } from "./MaskEditorToolbar";
 
 export interface MaskEditorDialogProps {
   open: boolean;
   sourceUrl: string;
   width: number;
   height: number;
+  initialMaskDataUrl?: string | null;
   maskDilatePx?: number;
   maskFeatherPx?: number;
   onExport: (
@@ -32,503 +28,400 @@ export interface MaskEditorDialogProps {
   onCancel: () => void;
 }
 
-const ZOOM_MIN = 0.2;
-const ZOOM_MAX = 4;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 6;
 
-/**
- * P4.2 — Interactive Mask Editor Dialog
- *
- * Renders a black canvas overlay on top of the source image and paints a
- * translucent blue mask wherever the user brushes.  The exported PNG is
- * black (preserve) with white brush strokes (generate), matching FLUX.2's
- * expected mask contract.
- */
 const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
   open,
   sourceUrl,
   width,
   height,
+  initialMaskDataUrl = null,
   maskDilatePx: dilateInit = 0,
   maskFeatherPx: featherInit = 0,
   onExport,
   onCancel,
 }) => {
-  // --- Refs ---
-  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
 
-  // --- State ---
-  const [sourceImg, setSourceImg] = useState<HTMLImageElement | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Undo stack (snapshots as ImageData)
-  const [undoStack, setUndoStack] = useState<ImageData[]>([]);
+  const [tool, setTool] = useState<MaskToolMode>("brush");
+  const [brushRadius, setBrushRadius] = useState(0.06);
   const [dilatePx, setDilatePx] = useState(dilateInit);
   const [featherPx, setFeatherPx] = useState(featherInit);
+  const [previewMaskOnly, setPreviewMaskOnly] = useState(false);
 
-  // Brush / zoom / pan
-  const [brushRadius, setBrushRadius] = useState(0.06);
+  const [fitDims, setFitDims] = useState({ w: 400, h: 400 });
   const [zoom, setZoom] = useState(1);
-  const [panX, setPanX] = useState(0);
-  const [panY, setPanY] = useState(0);
-  const [isPanning, setIsPanning] = useState(false);
-  const [tool, setTool] = useState<"brush" | "eraser">("brush");
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
 
-  // --- Init mask canvas & undo stack on open ---
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const strokeRef = useRef({
+    active: false,
+    pointerId: null as number | null,
+    lastPt: null as { x: number; y: number } | null,
+    startedAt: 0,
+  });
+  const panDragRef = useRef({
+    active: false,
+    pointerId: null as number | null,
+    startX: 0,
+    startY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  });
+  const pinchRef = useRef({
+    active: false,
+    startDist: 0,
+    startZoom: 1,
+    startMidX: 0,
+    startMidY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  });
+
+  const computeFitDims = useCallback((natW: number, natH: number) => {
+    const vp = viewportRef.current;
+    const maxW = Math.max(240, (vp?.clientWidth ?? 640) - 24);
+    const maxH = Math.max(240, (vp?.clientHeight ?? 480) - 24);
+    const scale = Math.min(maxW / natW, maxH / natH, 1);
+    setFitDims({
+      w: Math.max(120, Math.round(natW * scale)),
+      h: Math.max(120, Math.round(natH * scale)),
+    });
+  }, []);
+
+  const canvas = useMaskCanvas({
+    open,
+    sourceUrl,
+    width,
+    height,
+    initialMaskDataUrl,
+    previewMaskOnly,
+    brushRadius,
+    tool,
+    displayCanvasRef,
+    onReadyDims: computeFitDims,
+  });
+
   useEffect(() => {
     if (!open) return;
-    setLoadError(null);
-    setUndoStack([]);
-
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.src = sourceUrl;
-    img.onload = () => {
-      setSourceImg(img);
-      // Initialize black mask canvas at native resolution
-      const c = maskCanvasRef.current;
-      if (c) {
-        c.width = width;
-        c.height = height;
-        const ctx = c.getContext("2d")!;
-        ctx.fillStyle = "#000000";
-        ctx.fillRect(0, 0, width, height);
-      }
-      drawPreview();
-    };
-    img.onerror = () => setLoadError("Failed to load source image.");
-  }, [open, sourceUrl, width, height]);
-
-  // --- Draw source + translucent mask overlay on the preview canvas ---
-  const drawPreview = useCallback(() => {
-    const pc = previewCanvasRef.current;
-    const mc = maskCanvasRef.current;
-    if (!pc || !mc || !sourceImg) return;
-    const ctx = pc.getContext("2d")!;
-    const w = sourceImg.width;
-    const h = sourceImg.height;
-    pc.width = w;
-    pc.height = h;
-    ctx.clearRect(0, 0, w, h);
-    // Source layer
-    ctx.drawImage(sourceImg, 0, 0, w, h);
-    // Mask overlay with translucent blue
-    ctx.globalAlpha = 0.45;
-    ctx.drawImage(mc, 0, 0, w, h);
-    ctx.globalAlpha = 1;
-  }, [sourceImg]);
+    setDilatePx(dilateInit);
+    setFeatherPx(featherInit);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setPreviewMaskOnly(false);
+  }, [open, dilateInit, featherInit]);
 
   useEffect(() => {
-    if (sourceImg) drawPreview();
-  }, [drawPreview, sourceImg, zoom, panX, panY]);
+    if (!open || !canvas.ready) return;
+    const vp = viewportRef.current;
+    const img = canvas.sourceImgRef.current;
+    if (!vp || !img) return;
+    const ro = new ResizeObserver(() => {
+      computeFitDims(img.naturalWidth || width, img.naturalHeight || height);
+    });
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, [open, canvas.ready, canvas.sourceImgRef, computeFitDims, width, height]);
 
-  // --- Coordinate conversion (screen -> canvas) ---
-  const screenToCanvas = useCallback(
-    (e: React.MouseEvent | MouseEvent) => {
-      const c = maskCanvasRef.current;
-      if (!c) return { x: 0, y: 0 };
-      const rect = c.getBoundingClientRect();
-      return {
-        x: (e.clientX - rect.left) / rect.width,
-        y: (e.clientY - rect.top) / rect.height,
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !e.repeat) {
+        e.preventDefault();
+        setSpacePanning(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) canvas.redo();
+        else canvas.undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        canvas.redo();
+      } else if (e.key === "[") {
+        setBrushRadius((r) => Math.max(0.01, r - 0.015));
+      } else if (e.key === "]") {
+        setBrushRadius((r) => Math.min(0.25, r + 0.015));
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePanning(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [open, canvas]);
+
+  const clientToNormalized = (clientX: number, clientY: number) => {
+    const dc = displayCanvasRef.current;
+    if (!dc) return { x: 0, y: 0 };
+    const rect = dc.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left) / Math.max(1, rect.width),
+      y: (clientY - rect.top) / Math.max(1, rect.height),
+    };
+  };
+
+  const onViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canvas.ready) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      if (strokeRef.current.active && Date.now() - strokeRef.current.startedAt < 250) {
+        canvas.undo(true);
+      }
+      strokeRef.current.active = false;
+      panDragRef.current.active = false;
+
+      const pts = Array.from(pointersRef.current.values());
+      pinchRef.current = {
+        active: true,
+        startDist: Math.max(10, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+        startZoom: zoom,
+        startMidX: (pts[0].x + pts[1].x) / 2,
+        startMidY: (pts[0].y + pts[1].y) / 2,
+        startPanX: pan.x,
+        startPanY: pan.y,
       };
-    },
-    [],
-  );
-
-  // --- Brush painting ---
-  const [drawing, setDrawing] = useState(false);
-  const drawPath = useRef<{ x: number; y: number }[]>([]);
-  const lastDrawPoint = useRef<{ x: number; y: number } | null>(null);
-
-  const applyStroke = useCallback(
-    (ctx: CanvasRenderingContext2D, path: { x: number; y: number }[]) => {
-      ctx.fillStyle = tool === "brush" ? "#ffffff" : "#000000";
-      ctx.strokeStyle = ctx.fillStyle;
-      ctx.lineWidth = brushRadius * ctx.canvas.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      const r = (brushRadius * ctx.canvas.width) / 2;
-
-      // Draw circles at each sample + connecting lines for smooth strokes
-      for (const p of path) {
-        ctx.beginPath();
-        ctx.arc(p.x * ctx.canvas.width, p.y * ctx.canvas.height, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    },
-    [tool, brushRadius],
-  );
-
-  // --- Pointer handlers ---
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      if (e.button === 1 || e.ctrlKey || isPanning) return;
-      setDrawing(true);
-      drawPath.current = [screenToCanvas(e)];
-      lastDrawPoint.current = drawPath.current[0];
-    },
-    [screenToCanvas, isPanning],
-  );
-
-  const onMouseMove = useCallback(
-    (e: React.MouseEvent) => {
-      if (!drawing) return;
-      if (isPanning) {
-        setPanX((p) => p + e.movementX);
-        setPanY((p) => p + e.movementY);
-        return;
-      }
-
-      // Interpolate between the previous and current sample for smooth strokes
-      const current = screenToCanvas(e);
-      if (lastDrawPoint.current) {
-        const dx = current.x - lastDrawPoint.current.x;
-        const dy = current.y - lastDrawPoint.current.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        const step = brushRadius / 4;
-        if (dist > step) {
-          const steps = Math.floor(dist / step);
-          for (let i = 1; i <= steps; i++) {
-            drawPath.current.push({
-              x: lastDrawPoint.current.x + dx * (i / steps),
-              y: lastDrawPoint.current.y + dy * (i / steps),
-            });
-          }
-        } else {
-          drawPath.current.push(current);
-        }
-      } else {
-        drawPath.current.push(current);
-      }
-
-      // Paint on the mask canvas
-      const mc = maskCanvasRef.current;
-      if (mc) {
-        const ctx = mc.getContext("2d");
-        if (ctx && drawPath.current.length > 1) applyStroke(ctx, drawPath.current);
-      }
-
-      lastDrawPoint.current = current;
-
-      // Update preview
-      drawPreview();
-    },
-    [drawing, isPanning, screenToCanvas, brushRadius, applyStroke, drawPreview],
-  );
-
-  const onMouseUp = useCallback(() => {
-    if (!drawing) return;
-    setDrawing(false);
-
-    // Push a snapshot of the canvas into the undo stack
-    const mc = maskCanvasRef.current;
-    if (mc) {
-      const ctx = mc.getContext("2d");
-      if (ctx) {
-        try {
-          const snap = ctx.getImageData(0, 0, mc.width, mc.height);
-          setUndoStack((prev) => [...prev.slice(-30), snap]);
-        } catch {
-          /* ignore security errors from cross-origin images */
-        }
-      }
+      return;
     }
 
-    lastDrawPoint.current = null;
-    drawPath.current = [];
-  }, [drawing]);
+    if (pointersRef.current.size > 2) return;
 
-  // --- Wheel zoom / pan ---
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const delta = e.deltaY > 0 ? -0.1 : 0.1;
-    setZoom((z) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z + delta)));
-  }, []);
-
-  // --- Actions ---
-  const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const mc = maskCanvasRef.current;
-    if (!mc) return;
-    const ctx = mc.getContext("2d");
-    if (!ctx) return;
-    try {
-      const snap = undoStack[undoStack.length - 1];
-      ctx.putImageData(snap, 0, 0);
-      setUndoStack(undoStack.slice(0, -1));
-      drawPreview();
-    } catch {
-      /* ignore */
+    if (tool === "pan" || spacePanning || e.button === 1 || e.button === 2) {
+      panDragRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+      };
+      return;
     }
-  }, [undoStack, drawPreview]);
 
-  const handleClear = useCallback(() => {
-    const mc = maskCanvasRef.current;
-    if (!mc) return;
-    const ctx = mc.getContext("2d")!;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, width, height);
-    setUndoStack([]);
-    drawPreview();
-  }, [width, height, drawPreview]);
+    canvas.pushUndoSnapshot();
+    const pt = clientToNormalized(e.clientX, e.clientY);
+    strokeRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      lastPt: pt,
+      startedAt: Date.now(),
+    };
+    canvas.paintSegment(pt, pt);
+  };
 
-  const handleInvert = useCallback(() => {
-    const mc = maskCanvasRef.current;
-    if (!mc) return;
-    const ctx = mc.getContext("2d")!;
-    try {
-      const data = ctx.getImageData(0, 0, width, height);
-      for (let i = 0; i < data.data.length; i += 4) {
-        data.data[i] = 255 - data.data[i];
-        data.data[i + 1] = 255 - data.data[i + 1];
-        data.data[i + 2] = 255 - data.data[i + 2];
-        data.data[i + 3] = 255;
-      }
-      ctx.putImageData(data, 0, 0);
-      drawPreview();
-    } catch {
-      /* ignore */
+  const onViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse") {
+      const vpRect = viewportRef.current?.getBoundingClientRect();
+      if (vpRect) setCursorPos({ x: e.clientX - vpRect.left, y: e.clientY - vpRect.top });
     }
-  }, [width, height, drawPreview]);
-
-  const fitToView = useCallback(() => {
-    setZoom(1);
-    setPanX(0);
-    setPanY(0);
-  }, []);
-
-  // --- Export (FLUX.2 contract: white = generate, black = preserve) ---
-  const handleExport = useCallback(() => {
-    const mc = maskCanvasRef.current;
-    if (!mc) return;
-    // The mask is already black/white.  We composite it onto a full-size canvas
-    // so the exported image exactly matches source dimensions.
-    const exportCv = document.createElement("canvas");
-    exportCv.width = width;
-    exportCv.height = height;
-    exportCv.getContext("2d")!.drawImage(mc, 0, 0);
-    exportCv.toBlob(
-      (blob) => {
-        if (!blob) return;
-        onExport(blob, { maskDilatePx: dilatePx, maskFeatherPx: featherPx });
-      },
-      "image/png",
-    );
-  }, [width, height, dilatePx, featherPx, onExport]);
-
-  // --- Apply dilation / feather via canvas (approximate) ---
-  const applyDilate = useCallback(() => {
-    if (dilatePx <= 0 && featherPx <= 0) return;
-    const mc = maskCanvasRef.current;
-    if (!mc) return;
-    const ctx = mc.getContext("2d");
-    if (!ctx || dilatePx <= 0) return;
-    try {
-      const data = ctx.getImageData(0, 0, width, height);
-      const src = data.data;
-      const out = new ImageData(width, height);
-      for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-          let minV = 255;
-          for (let ky = -dilatePx; ky <= dilatePx; ky++) {
-            for (let kx = -dilatePx; kx <= dilatePx; kx++) {
-              const v =
-                src[
-                  Math.max(0, Math.min(height - 1, y + ky)) * width +
-                    Math.max(0, Math.min(width - 1, x + kx))
-                ] * 4;
-              if (v < minV) minV = v;
-            }
-          }
-          const idx = (y * width + x) * 4;
-          out.data[idx] = out.data[idx + 1] = out.data[idx + 2] = minV;
-          out.data[idx + 3] = 255;
-        }
-      }
-      ctx.putImageData(out, 0, 0);
-      drawPreview();
-    } catch {
-      /* ignore */
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
-  }, [dilatePx, featherPx, width, height, drawPreview]);
 
-  const hasContent = undoStack.length > 0 || sourceImg !== null;
-  const displayW = width * zoom;
-  const displayH = height * zoom;
+    if (pinchRef.current.active && pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      setZoom(
+        Math.max(
+          ZOOM_MIN,
+          Math.min(ZOOM_MAX, pinchRef.current.startZoom * (dist / pinchRef.current.startDist)),
+        ),
+      );
+      setPan({
+        x: pinchRef.current.startPanX + (midX - pinchRef.current.startMidX),
+        y: pinchRef.current.startPanY + (midY - pinchRef.current.startMidY),
+      });
+      return;
+    }
+
+    if (panDragRef.current.active && panDragRef.current.pointerId === e.pointerId) {
+      setPan({
+        x: panDragRef.current.startPanX + (e.clientX - panDragRef.current.startX),
+        y: panDragRef.current.startPanY + (e.clientY - panDragRef.current.startY),
+      });
+      return;
+    }
+
+    if (strokeRef.current.active && strokeRef.current.pointerId === e.pointerId) {
+      const pt = clientToNormalized(e.clientX, e.clientY);
+      canvas.paintSegment(strokeRef.current.lastPt ?? pt, pt);
+      strokeRef.current.lastPt = pt;
+    }
+  };
+
+  const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current.active = false;
+    if (panDragRef.current.pointerId === e.pointerId) {
+      panDragRef.current.active = false;
+      panDragRef.current.pointerId = null;
+    }
+    if (strokeRef.current.pointerId === e.pointerId) {
+      strokeRef.current.active = false;
+      strokeRef.current.pointerId = null;
+      strokeRef.current.lastPt = null;
+    }
+  };
+
+  const handleExport = async () => {
+    const blob = await canvas.exportMaskBlob();
+    if (blob) onExport(blob, { maskDilatePx: dilatePx, maskFeatherPx: featherPx });
+  };
+
+  const effectivePan = tool === "pan" || spacePanning;
+  const brushDisplayDiameter = Math.max(6, brushRadius * fitDims.w * zoom);
 
   return (
     <Dialog
       open={open}
       onClose={onCancel}
-      maxWidth="xl"
+      fullScreen={isMobile}
+      maxWidth="lg"
       fullWidth
-      sx={{ "& .MuiPaper-root": { bgcolor: "background.paper" } } }
+      style={{ zIndex: 1600 }}
+      sx={{ zIndex: 1600 }}
+      slotProps={{
+        paper: {
+          sx: {
+            bgcolor: "background.paper",
+            height: isMobile ? "100dvh" : "88vh",
+            display: "flex",
+            flexDirection: "column",
+          },
+        },
+      }}
     >
-      <DialogTitle>
-        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-          <Typography variant="h6">Paint Mask — {width}x{height}</Typography>
-          <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
-            <Tooltip title={tool === "brush" ? "Eraser" : "Brush"}>
-              <IconButton onClick={() => setTool(tool === "brush" ? "eraser" : "brush")} color={tool === "brush" ? "primary" : "default"} size="small">
-                <BrushIcon />
-              </IconButton>
-            </Tooltip>
-            <Tooltip title="Clear all">
-              <IconButton onClick={handleClear} size="small"><DeleteIcon /></IconButton>
-            </Tooltip>
-            <Tooltip title="Invert mask (swap keep/generate)">
-              <IconButton onClick={handleInvert} size="small"><InvertColorsIcon /></IconButton>
-            </Tooltip>
-            <Tooltip title="Undo stroke">
-              <IconButton onClick={handleUndo} disabled={undoStack.length === 0} size="small"><UndoIcon /></IconButton>
-            </Tooltip>
-          </Box>
+      <DialogTitle sx={{ py: 1.25, px: 2, borderBottom: "1px solid", borderColor: "divider" }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+            Paint Mask
+          </Typography>
+          <MaskEditorHeaderTools
+            tool={tool}
+            canUndo={canvas.canUndo}
+            canRedo={canvas.canRedo}
+            previewMaskOnly={previewMaskOnly}
+            onToolChange={setTool}
+            onUndo={() => canvas.undo()}
+            onRedo={canvas.redo}
+            onInvert={canvas.invert}
+            onClear={canvas.clear}
+            onTogglePreview={() => setPreviewMaskOnly((v) => !v)}
+          />
         </Box>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 0, overflow: "hidden" }}>
-        {/* Toolbar row */}
+      <DialogContent sx={{ p: 0, flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <MaskEditorSlidersBar
+          isMobile={isMobile}
+          brushRadius={brushRadius}
+          zoom={zoom}
+          dilatePx={dilatePx}
+          featherPx={featherPx}
+          onBrushRadiusChange={setBrushRadius}
+          onZoomOut={() => setZoom((z) => Math.max(ZOOM_MIN, z - 0.35))}
+          onZoomIn={() => setZoom((z) => Math.min(ZOOM_MAX, z + 0.35))}
+          onFitToView={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          onDilateChange={setDilatePx}
+          onFeatherChange={setFeatherPx}
+        />
+
         <Box
+          ref={viewportRef}
+          onPointerDown={onViewportPointerDown}
+          onPointerMove={onViewportPointerMove}
+          onPointerUp={endPointer}
+          onPointerCancel={endPointer}
+          onPointerLeave={() => setCursorPos(null)}
+          onContextMenu={(e) => e.preventDefault()}
+          onWheel={(e) => {
+            e.preventDefault();
+            setZoom((z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z * (e.deltaY > 0 ? 0.9 : 1.1))));
+          }}
           sx={{
+            position: "relative",
+            flex: 1,
             display: "flex",
-            gap: 2,
             alignItems: "center",
-            px: 2,
-            py: 1,
-            flexWrap: "wrap",
-            borderBottom: "1px solid",
-            borderColor: "divider",
+            justifyContent: "center",
+            overflow: "hidden",
+            bgcolor: "#14141c",
+            touchAction: "none",
+            userSelect: "none",
+            cursor: effectivePan ? "grab" : "none",
           }}
         >
-          <Typography variant="caption" sx={{ minWidth: 64 }}>
-            Brush: {(brushRadius * 100).toFixed(1)}%
-          </Typography>
-          <Slider
-            size="small"
-            value={brushRadius}
-            min={0.005}
-            max={0.3}
-            step={0.005}
-            onChange={(_, v) => setBrushRadius(v as number)}
-            sx={{ width: 130 }}
-          />
+          {canvas.loadError && <Typography color="error.main">{canvas.loadError}</Typography>}
 
-          <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-            <Tooltip title="Fit to view">
-              <IconButton size="small" onClick={fitToView}><FitScreenIcon /></IconButton>
-            </Tooltip>
-            <Tooltip title={`Zoom ${Math.round(zoom * 100)}%`}>
-              <IconButton size="small" onClick={() => setZoom(Math.max(ZOOM_MIN, zoom - 0.5))}>
-                <ZoomOutIcon />
-              </IconButton>
-            </Tooltip>
-          </Box>
-
-          {/* Dilate / Feather sliders */}
-          <Box sx={{ display: "flex", gap: 0.5, alignItems: "center", ml: "auto" }}>
-            <Typography variant="caption">Dilate</Typography>
-            <Slider
-              size="small"
-              value={dilatePx}
-              min={0}
-              max={32}
-              step={1}
-              onChange={(_, v) => setDilatePx(v as number)}
-              sx={{ width: 90 }}
+          <Box
+            sx={{
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              transformOrigin: "center center",
+              lineHeight: 0,
+              boxShadow: "0 8px 32px rgba(0, 0, 0, 0.55)",
+              borderRadius: "2px",
+              overflow: "hidden",
+            }}
+          >
+            <canvas
+              ref={displayCanvasRef}
+              style={{
+                width: fitDims.w,
+                height: fitDims.h,
+                display: canvas.ready ? "block" : "none",
+              }}
             />
           </Box>
-          <Box sx={{ display: "flex", gap: 0.5, alignItems: "center" }}>
-            <Typography variant="caption">Feather</Typography>
-            <Slider
-              size="small"
-              value={featherPx}
-              min={0}
-              max={64}
-              step={1}
-              onChange={(_, v) => setFeatherPx(v as number)}
-              sx={{ width: 90 }}
+
+          {cursorPos && !effectivePan && canvas.ready && (
+            <Box
+              aria-hidden="true"
+              sx={{
+                position: "absolute",
+                left: cursorPos.x,
+                top: cursorPos.y,
+                width: brushDisplayDiameter,
+                height: brushDisplayDiameter,
+                transform: "translate(-50%, -50%)",
+                borderRadius: "50%",
+                border: "1.5px solid",
+                borderColor: tool === "eraser" ? "#f87171" : "#ffffff",
+                boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
+                pointerEvents: "none",
+              }}
             />
-          </Box>
-          {(dilatePx > 0 || featherPx > 0) && (
-            <Button size="small" onClick={applyDilate}>Apply</Button>
           )}
         </Box>
 
-        {/* Canvas region */}
-        <Box
-          sx={{
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-            minHeight: 280,
-            maxHeight: "calc(100vh - 360px)",
-            overflow: "auto",
-            p: 2,
-            bgcolor: "#1a1a2e",
-          }}
-          onMouseDown={(e) => {
-            if (e.button === 1) setIsPanning(true);
-          }}
-          onMouseUp={() => setIsPanning(false)}
-          onMouseLeave={onMouseUp}
-          onWheel={onWheel}
-        >
-          {loadError && <Typography color="error.main">{loadError}</Typography>}
-          <Box
-            sx={{
-              position: "relative",
-              cursor: isPanning ? "grab" : "crosshair",
-              flexShrink: 0,
-              lineHeight: 0,
-            }}
-          >
-            {/* Source image preview (rendered in a canvas for zoom/pan) */}
-            <canvas
-              ref={previewCanvasRef}
-              width={width}
-              height={height}
-              style={{ display: hasContent ? "block" : "none" }}
-            />
-            {hasContent && (
-              <canvas
-                ref={maskCanvasRef}
-                width={width}
-                height={height}
-                onMouseDown={onMouseDown}
-                onMouseMove={onMouseMove}
-                onMouseUp={onMouseUp}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: displayW,
-                  height: displayH,
-                  pointerEvents: isPanning ? "none" : "auto",
-                }}
-              />
-            )}
-          </Box>
-        </Box>
-
-        {/* Legend */}
-        <Box sx={{ p: 1.5, textAlign: "center" }}>
+        <Box sx={{ px: 2, py: 0.75, textAlign: "center", borderTop: "1px solid", borderColor: "divider" }}>
           <Typography variant="caption" color="text.secondary">
-            Blue = mask (generate here) &nbsp;|&nbsp; Black = preserve source &nbsp;|&nbsp;
-            Scroll to zoom &middot; Right-click drag to pan
+            {isMobile
+              ? "Blue = regenerate | 1 finger paints | 2 fingers pinch to zoom & pan"
+              : "Blue = regenerate | Unpainted = preserve | Scroll to zoom | Space + drag to pan | [ ] brush size"}
           </Typography>
         </Box>
       </DialogContent>
 
-      <DialogActions sx={{ px: 3, pb: 2 }}>
+      <DialogActions sx={{ px: 2, py: 1.25, borderTop: "1px solid", borderColor: "divider" }}>
         <Button onClick={onCancel}>Cancel</Button>
-        <Button
-          onClick={handleExport}
-          variant="contained"
-          color="primary"
-          disabled={!hasContent}
-        >
-          Export Mask
+        <Button variant="contained" color="primary" disabled={!canvas.ready} onClick={() => void handleExport()}>
+          Apply Mask
         </Button>
       </DialogActions>
     </Dialog>

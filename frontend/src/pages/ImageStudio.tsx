@@ -1,470 +1,640 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Button,
-  Chip,
-  CircularProgress,
-  Divider,
-  FormControl,
-  IconButton,
-  InputLabel,
-  MenuItem,
-  Select,
-  Slider,
-  TextField,
-  Tooltip,
-  Typography,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  Snackbar,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
-import ImageIcon from "@mui/icons-material/Image";
-import BrushIcon from "@mui/icons-material/Brush";
-import RefreshIcon from "@mui/icons-material/Refresh";
-import UploadIcon from "@mui/icons-material/FileUpload";
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
 import { useServerContext } from "../context/ServerContext";
-import { useImageApi } from "../hooks/useImageApi";
+import { useImageApi, type GalleryAsset } from "../hooks/useImageApi";
 import { useFlexJobStatus } from "../hooks/useFlexJobStatus";
-import LiveJobStatusBanner from "../components/ui/LiveJobStatusBanner";
+import { useStudioDraft } from "../hooks/useStudioDraft";
+import { readFileAsUploadItem, triggerAssetDownload } from "../utils/studioFileUtils";
+import GalleryView from "../components/images/GalleryView";
+import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
+import CreateFab from "../components/images/CreateFab";
+import CreateStudioSheet from "../components/images/CreateStudioSheet";
+import type { RefImageItem } from "../components/images/studioTools";
 import MaskEditorDialog from "../components/images/MaskEditorDialog";
-import GalleryStrip from "../components/images/GalleryStrip";
+import StudioGuideDialog from "../components/images/StudioGuideDialog";
+import type { ShimmerPlaceholder } from "../components/images/GalleryDateSection";
 
-const ASPECT_RATIOS = [
-  { label: "1:1 (1024x1024)", w: 1024, h: 1024 },
-  { label: "16:9 (1280x768)", w: 1280, h: 768 },
-  { label: "9:16 (768x1280)", w: 768, h: 1280 },
-  { label: "3:2 (1280x856)", w: 1280, h: 856 },
-  { label: "2:3 (856x1280)", w: 856, h: 1280 },
-] as const;
-
-const ASPECT_PRESET_DEFAULT = 0;
-
-interface RefImage {
-  assetId?: string;
-  dataUrl?: string; // base64
-  name: string;
-}
+const PAGE_SIZE = 48;
 
 const ImageStudio: React.FC = () => {
-  // ---- Server config ----
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  const isPhone = useMediaQuery(theme.breakpoints.down("sm"));
+
   const { serverConfig } = useServerContext();
-  const imageModels = serverConfig
-    .flatMap((s) => s.models)
-    .filter((m) => m.type === "image");
-  const loras = imageModels.flatMap((m) => m.loras || []);
-
-  // ---- Form state ----
-  const [model, setModel] = useState(imageModels[0]?.name ?? "");
-  const [lora, setLora] = useState<string>("");
-  const [loraScale, setLoraScale] = useState(1.0);
-  const [prompt, setPrompt] = useState("");
-  const [negativePrompt, setNegativePrompt] = useState("");
-  const [steps, setSteps] = useState(28);
-  const [guidance, setGuidance] = useState(3.5);
-  const [seed, setSeed] = useState<number | string>(() =>
-    Math.floor(Math.random() * 1e9),
+  const imageModels = useMemo(
+    () => serverConfig.flatMap((s) => s.models).filter((m) => m.type === "image"),
+    [serverConfig],
   );
-  const [lockSeed, setLockSeed] = useState(false);
-  const [aspectIdx, setAspectIdx] = useState<number>(ASPECT_PRESET_DEFAULT);
-  const [customW, setCustomW] = useState<number>(1024);
-  const [customH, setCustomH] = useState<number>(1024);
-  const [useCustomSize, setUseCustomSize] = useState(false);
+  const loras = useMemo(() => imageModels.flatMap((m) => m.loras || []), [imageModels]);
 
-  // ---- Reference images / mask editor ----
-  const [refImages, setRefImages] = useState<RefImage[]>([]);
+  const api = useImageApi();
+  const {
+    list: listImages,
+    upload: uploadImages,
+    remove: removeImage,
+    removeMany: removeManyImages,
+    emptyTrash: emptyTrashApi,
+    restoreMany: restoreManyImages,
+  } = api;
+  const draft = useStudioDraft(imageModels);
+
+  // Gallery state
+  const [trashTab, setTrashTab] = useState(false);
+  const [assets, setAssets] = useState<GalleryAsset[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [galleryError, setGalleryError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [selectionActive, setSelectionActive] = useState(false);
+
+  // Overlays & modals
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const viewerIndexRef = useRef<number | null>(null);
+  viewerIndexRef.current = viewerIndex;
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pickerMode, setPickerMode] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
   const [maskSourceUrl, setMaskSourceUrl] = useState<string | null>(null);
-  const [maskSourceDims, setMaskSourceDims] = useState({ width: 512, height: 512 });
-  const [paintedMaskBase64, setPaintedMaskBase64] = useState<string | null>(null);
-  const [maskDilate, setMaskDilate] = useState(0);
-  const [maskFeather, setMaskFeather] = useState(0);
+  const [maskSourceDims, setMaskSourceDims] = useState({ width: 1024, height: 1024 });
 
-  // ---- Generation ----
-  const api = useImageApi();
-  const [lastResult, setLastResult] = useState<{
-    assets: Array<{ assetId: string; url: string; width: number | null; height: number | null }>;
-    timings_ms?: Record<string, number>;
-    params: Record<string, unknown>;
-  } | null>(null);
+  // Active generation & feedback
   const abortRef = useRef<AbortController | null>(null);
-
-  // ---- Gallery ----
-  const [galleryRefresh, setGalleryRefresh] = useState(0);
   const [liveRequestId, setLiveRequestId] = useState<string | null>(null);
+  const [pendingDims, setPendingDims] = useState<{ w: number; h: number } | null>(null);
+  const [snackbar, setSnackbar] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const [confirmPurge, setConfirmPurge] = useState<
+    { kind: "ids"; ids: string[] } | { kind: "empty-trash"; count: number } | null
+  >(null);
 
-  const { status, needsHotSwap, denoiseEtaSec, denoiseSecPerStep, cancelling, cancelJob, isFlexBackend } = useFlexJobStatus({
-    modelName: model,
+  const flex = useFlexJobStatus({
+    modelName: draft.model,
     requestId: liveRequestId,
     active: api.generating,
   });
 
-  useEffect(() => {
-    if (imageModels.length > 0 && !model) setModel(imageModels[0].name);
-  }, [imageModels, model]);
+  const fetchGallery = useCallback(
+    async (offset: number, append: boolean, forTrash: boolean) => {
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        const res = await listImages({
+          limit: PAGE_SIZE,
+          offset,
+          onlyDeleted: forTrash || undefined,
+        });
+        setTotal(res.total);
+        setAssets((prev) => {
+          if (!append) return res.assets;
+          const seen = new Set(prev.map((a) => a.assetId));
+          const merged = [...prev];
+          for (const item of res.assets) {
+            if (!seen.has(item.assetId)) merged.push(item);
+          }
+          return merged;
+        });
+        setGalleryError(null);
+        return res.assets;
+      } catch (e) {
+        setGalleryError(e instanceof Error ? e.message : String(e));
+        return [];
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [listImages],
+  );
 
-  // ---- Handlers ----
+  useEffect(() => {
+    setViewerIndex(null);
+    void fetchGallery(0, false, trashTab);
+  }, [trashTab, fetchGallery]);
+
+  const hasMore = assets.length < total;
+  const handleLoadMore = useCallback(() => {
+    if (!hasMore || loading || loadingMore) return;
+    void fetchGallery(assets.length, true, trashTab);
+  }, [assets.length, fetchGallery, hasMore, loading, loadingMore, trashTab]);
+
+  const openMaskEditorFor = useCallback((url: string) => {
+    setMaskSourceUrl(url);
+    const img = new Image();
+    img.onload = () => {
+      setMaskSourceDims({ width: img.naturalWidth || 1024, height: img.naturalHeight || 1024 });
+      setMaskEditorOpen(true);
+    };
+    img.onerror = () => {
+      setMaskSourceDims({ width: 1024, height: 1024 });
+      setMaskEditorOpen(true);
+    };
+    img.src = url;
+  }, []);
+
+  const handleMaskExport = useCallback(
+    (blob: Blob, meta: { maskDilatePx: number; maskFeatherPx: number }) => {
+      draft.setMaskDilate(meta.maskDilatePx);
+      draft.setMaskFeather(meta.maskFeatherPx);
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        draft.setPaintedMaskDataUrl(String(reader.result || ""));
+        setMaskEditorOpen(false);
+        setDrawerOpen(true);
+      };
+      reader.readAsDataURL(blob);
+    },
+    [draft],
+  );
+
+  const handleUploadToGallery = useCallback(
+    async (files: FileList) => {
+      setUploading(true);
+      try {
+        const items = await Promise.all(Array.from(files).slice(0, 20).map(readFileAsUploadItem));
+        const uploaded = await uploadImages(items);
+        if (trashTab) {
+          setTrashTab(false);
+        } else {
+          setAssets((prev) => [...uploaded, ...prev]);
+          setTotal((t) => t + uploaded.length);
+        }
+        setSnackbar({
+          message: `Uploaded ${uploaded.length} image${uploaded.length === 1 ? "" : "s"} to gallery`,
+        });
+      } catch (e) {
+        setSnackbar({ message: e instanceof Error ? e.message : "Upload failed" });
+      } finally {
+        setUploading(false);
+      }
+    },
+    [uploadImages, trashTab],
+  );
+
+  const handleUploadRefs = useCallback(
+    async (files: FileList) => {
+      const items = await Promise.all(Array.from(files).slice(0, 4).map(readFileAsUploadItem));
+      draft.setRefImages((prev) => {
+        const next = [...prev];
+        for (const item of items) {
+          if (next.length >= 4) break;
+          next.push({ previewUrl: item.dataUrl, dataUrl: item.dataUrl, name: item.name || "upload.png" });
+        }
+        return next;
+      });
+    },
+    [draft],
+  );
+
   const handleGenerate = async () => {
     const abortController = new AbortController();
     abortRef.current = abortController;
 
-    try {
-      const width = useCustomSize ? customW : ASPECT_RATIOS[aspectIdx]?.w ?? customW;
-      const height = useCustomSize ? customH : ASPECT_RATIOS[aspectIdx]?.h ?? customH;
-      const effectiveSeed = lockSeed ? (seed as number) : Math.floor(Math.random() * 1e9);
-      if (!lockSeed) setSeed(effectiveSeed);
+    const width = draft.width;
+    const height = draft.height;
+    setPendingDims({ w: width, h: height });
 
-      // If we have ref images + mask, go through edits endpoint
-      const hasRefs = refImages.length > 0;
-      const effectiveMask = paintedMaskBase64;
+    try {
+      const useRandomSeed = !draft.advanced || draft.randomize;
+      const effectiveSeed = useRandomSeed ? Math.floor(Math.random() * 1e9) : draft.seed;
+      if (!useRandomSeed) draft.setSeed(effectiveSeed);
+
+      const hasRefs = draft.refImages.length > 0;
       const result = hasRefs
         ? await api.edit({
-            model,
-            prompt,
-            images: refImages.map((r) => r.assetId || r.dataUrl!),
-            ...(effectiveMask ? { mask: effectiveMask, mask_dilate_px: maskDilate, mask_feather_px: maskFeather } : {}),
-            steps,
-            guidance_scale: guidance,
+            model: draft.model,
+            prompt: draft.prompt,
+            images: draft.refImages.map((r) =>
+              r.assetId ? { assetId: r.assetId } : { dataUrl: r.dataUrl! },
+            ),
+            ...(draft.paintedMaskDataUrl
+              ? {
+                  mask: draft.paintedMaskDataUrl,
+                  mask_dilate_px: draft.maskDilate,
+                  mask_feather_px: draft.maskFeather,
+                }
+              : {}),
+            steps: draft.steps,
+            guidance_scale: draft.guidance,
             seed: effectiveSeed,
-            ...(lora ? { lora, lora_scale: loraScale } : {}),
+            ...(draft.lora ? { lora: draft.lora, lora_scale: draft.loraScale } : {}),
+            ...(draft.negativePrompt ? { negative_prompt: draft.negativePrompt } : {}),
           })
         : await api.generate({
-            model,
-            prompt,
+            model: draft.model,
+            prompt: draft.prompt,
             width,
             height,
-            steps,
-            guidance_scale: guidance,
+            steps: draft.steps,
+            guidance_scale: draft.guidance,
             seed: effectiveSeed,
-            ...(lora ? { lora, lora_scale: loraScale } : {}),
-            ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+            ...(draft.lora ? { lora: draft.lora, lora_scale: draft.loraScale } : {}),
+            ...(draft.negativePrompt ? { negative_prompt: draft.negativePrompt } : {}),
           });
 
       if (abortController.signal.aborted) return;
-
-      setLastResult({
-        assets: result.assets,
-        timings_ms: result.timings_ms,
-        params: result.params as Record<string, unknown>,
-      });
       setLiveRequestId(result.gatewayRequestId || null);
-      setGalleryRefresh((v) => v + 1);
+
+      const targetAssetId = result.assets[0]?.assetId;
+      if (trashTab) setTrashTab(false);
+      const freshAssets = await fetchGallery(0, false, false);
+      const newIdx = targetAssetId
+        ? freshAssets.findIndex((a) => a.assetId === targetAssetId)
+        : 0;
+
+      if (viewerIndexRef.current !== null && newIdx >= 0) {
+        setSnackbar({
+          message: "Image ready",
+          actionLabel: "View",
+          onAction: () => {
+            setDrawerOpen(false);
+            setViewerIndex(newIdx);
+          },
+        });
+      } else if (newIdx >= 0) {
+        setDrawerOpen(false);
+        setViewerIndex(newIdx);
+      }
     } catch (e: unknown) {
       if ((e as Error)?.name !== "AbortError") console.error(e);
     } finally {
       abortRef.current = null;
+      setPendingDims(null);
     }
   };
 
-  const handleCancel = async () => {
-    if (abortRef.current) abortRef.current.abort();
-    await cancelJob();
-  };
+  const handleDeleteIds = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const prevAssets = assets;
+      const remaining = assets.filter((a) => !idSet.has(a.assetId));
+      setAssets(remaining);
+      setTotal((t) => Math.max(0, t - ids.length));
+      if (viewerIndex !== null) {
+        setViewerIndex(remaining.length === 0 ? null : Math.min(viewerIndex, remaining.length - 1));
+      }
+      try {
+        if (ids.length === 1) await removeImage(ids[0]);
+        else await removeManyImages(ids);
+        setSnackbar({
+          message: `Moved ${ids.length} image${ids.length === 1 ? "" : "s"} to Trash`,
+          actionLabel: "Undo",
+          onAction: () => void restoreManyImages(ids).then(() => fetchGallery(0, false, trashTab)),
+        });
+      } catch (e) {
+        setAssets(prevAssets);
+        setTotal((t) => t + ids.length);
+        setSnackbar({ message: e instanceof Error ? e.message : "Delete failed" });
+      }
+    },
+    [assets, fetchGallery, removeImage, removeManyImages, restoreManyImages, trashTab, viewerIndex],
+  );
 
-  // ---- Mask editor ----
-  const onMaskExport = (blob: Blob, meta: { maskDilatePx: number; maskFeatherPx: number }) => {
-    setMaskDilate(meta.maskDilatePx);
-    setMaskFeather(meta.maskFeatherPx);
-    const reader = new FileReader();
-    reader.onloadend = () => setPaintedMaskBase64(reader.result as string);
-    reader.readAsDataURL(blob);
-    setMaskEditorOpen(false);
-  };
+  const handleRestoreIds = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const remaining = assets.filter((a) => !idSet.has(a.assetId));
+      setAssets(remaining);
+      setTotal((t) => Math.max(0, t - ids.length));
+      if (viewerIndex !== null) {
+        setViewerIndex(remaining.length === 0 ? null : Math.min(viewerIndex, remaining.length - 1));
+      }
+      await restoreManyImages(ids);
+      setSnackbar({ message: `Restored ${ids.length} image${ids.length === 1 ? "" : "s"}` });
+    },
+    [assets, restoreManyImages, viewerIndex],
+  );
 
-  const openMaskEditorFor = async (url: string) => {
-    setMaskSourceUrl(url);
-    // Derive dimensions from the source image
-    const img = new Image();
-    img.onload = () => {
-      setMaskSourceDims({ width: img.naturalWidth, height: img.naturalHeight });
-      setMaskEditorOpen(true);
-    };
-    img.src = url;
-  };
+  const executePurgeConfirm = useCallback(async () => {
+    const req = confirmPurge;
+    if (!req) return;
+    setConfirmPurge(null);
 
-  const onRefUpload = async (files: FileList | File[]) => {
-    for (const file of Array.from(files)) {
-      const dataUrl = await new Promise<string>((resolve) => {
-        const r = new FileReader();
-        r.onloadend = () => resolve(r.result as string);
-        r.readAsDataURL(file);
+    if (req.kind === "empty-trash") {
+      try {
+        const deleted = await emptyTrashApi();
+        setAssets([]);
+        setTotal(0);
+        setViewerIndex(null);
+        setSnackbar({
+          message: `Permanently deleted ${deleted} image${deleted === 1 ? "" : "s"}`,
+        });
+      } catch (e) {
+        setSnackbar({ message: e instanceof Error ? e.message : "Failed to empty trash" });
+      }
+      return;
+    }
+
+    const ids = req.ids;
+    const idSet = new Set(ids);
+    const prevAssets = assets;
+    const remaining = assets.filter((a) => !idSet.has(a.assetId));
+    setAssets(remaining);
+    setTotal((t) => Math.max(0, t - ids.length));
+    if (viewerIndex !== null) {
+      setViewerIndex(remaining.length === 0 ? null : Math.min(viewerIndex, remaining.length - 1));
+    }
+    try {
+      if (ids.length === 1) await removeImage(ids[0], true);
+      else await removeManyImages(ids, true);
+      setSnackbar({
+        message: `Permanently deleted ${ids.length} image${ids.length === 1 ? "" : "s"}`,
       });
-      setRefImages((r) => [...r, { name: file.name, dataUrl }]);
+    } catch (e) {
+      setAssets(prevAssets);
+      setTotal((t) => t + ids.length);
+      setSnackbar({ message: e instanceof Error ? e.message : "Permanent delete failed" });
     }
-  };
+  }, [assets, confirmPurge, emptyTrashApi, removeImage, removeManyImages, viewerIndex]);
 
-  // ---- Ref chips ----
-  const refChips = refImages.map((r, i) => (
-    <Chip
-      key={`${r.assetId || r.dataUrl}-${i}`}
-      label={r.name}
-      onDelete={() => setRefImages(refImages.filter((_, idx) => idx !== i))}
-      icon={<ImageIcon />}
-      size="small"
-    />
-  ));
+  const assetToRef = (a: GalleryAsset): RefImageItem => ({
+    assetId: a.assetId,
+    previewUrl: a.url,
+    name: `gallery-${a.assetId.slice(0, 6)}`,
+  });
+
+  const progressLabel = api.generating
+    ? flex.denoiseEtaSec && flex.denoiseEtaSec > 0
+      ? `~${Math.ceil(flex.denoiseEtaSec)}s left`
+      : "Generating..."
+    : null;
+
+  const shimmer: ShimmerPlaceholder | null = api.generating
+    ? { width: pendingDims?.w ?? 1024, height: pendingDims?.h ?? 1024, label: progressLabel ?? "Generating..." }
+    : null;
+
+  const pickedAssetIds = useMemo(
+    () => new Set(draft.refImages.map((r) => r.assetId).filter((id): id is string => Boolean(id))),
+    [draft.refImages],
+  );
 
   return (
-    <Box
-      sx={{
-        p: 2,
-        display: "grid",
-        gridTemplateColumns: { xs: "1fr", lg: "minmax(360px, 420px) 1fr" },
-        gap: 2,
-        height: "100%",
-      }}
-    >
-      {/* ============ LEFT: Form ============ */}
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          <ImageIcon color="primary" />
-          <Typography variant="h5">Image Studio</Typography>
-        </Box>
+    <Box sx={{ position: "relative", width: "100%", height: "100dvh", overflow: "hidden" }}>
+      <GalleryView
+        assets={assets}
+        total={total}
+        loading={loading}
+        loadingMore={loadingMore}
+        hasMore={hasMore}
+        error={galleryError}
+        trashTab={trashTab}
+        pickerMode={pickerMode}
+        pickedAssetIds={pickedAssetIds}
+        shimmer={shimmer}
+        uploading={uploading}
+        onTabChange={(isTrash) => {
+          setPickerMode(false);
+          setTrashTab(isTrash);
+        }}
+        onLoadMore={handleLoadMore}
+        onOpenViewer={(asset) => {
+          const idx = assets.findIndex((a) => a.assetId === asset.assetId);
+          if (idx >= 0) setViewerIndex(idx);
+        }}
+        onPickAsset={(asset) => {
+          draft.setRefImages((prev) =>
+            prev.some((r) => r.assetId === asset.assetId) || prev.length >= 4
+              ? prev
+              : [...prev, assetToRef(asset)],
+          );
+          setPickerMode(false);
+          setDrawerOpen(true);
+        }}
+        onCancelPicker={() => {
+          setPickerMode(false);
+          setDrawerOpen(true);
+        }}
+        onSelectionModeChange={setSelectionActive}
+        onUseSelectedAsRef={(selectedAssets) => {
+          draft.setRefImages(selectedAssets.slice(0, 4).map(assetToRef));
+          draft.setPaintedMaskDataUrl(null);
+          setDrawerOpen(true);
+        }}
+        onDownloadAssets={(list) =>
+          list.forEach((a, idx) => window.setTimeout(() => triggerAssetDownload(a), idx * 140))
+        }
+        onBulkDelete={(ids) => void handleDeleteIds(ids)}
+        onBulkPurge={(ids) => ids.length > 0 && setConfirmPurge({ kind: "ids", ids })}
+        onBulkRestore={(ids) => void handleRestoreIds(ids)}
+        onEmptyTrash={() => total > 0 && setConfirmPurge({ kind: "empty-trash", count: total })}
+        onOpenGenerate={() => {
+          draft.setRefImages([]);
+          draft.setPaintedMaskDataUrl(null);
+          setDrawerOpen(true);
+        }}
+        onStartEditFlow={() => {
+          setTrashTab(false);
+          setDrawerOpen(false);
+          setPickerMode(true);
+        }}
+        onUploadFiles={(files) => void handleUploadToGallery(files)}
+        onOpenGuide={() => setGuideOpen(true)}
+      />
 
-        {/* Model + LoRA */}
-        <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-          <FormControl fullWidth size="small">
-            <InputLabel>Image Model</InputLabel>
-            <Select value={model} onChange={(e) => setModel(e.target.value)} label="Image Model">
-              {imageModels.length === 0 ? (
-                <MenuItem disabled>No image models configured</MenuItem>
-              ) : (
-                imageModels.map((m) => (
-                  <MenuItem key={m.name} value={m.name}>
-                    {m.name}
-                  </MenuItem>
-                ))
-              )}
-            </Select>
-          </FormControl>
-          <FormControl fullWidth size="small">
-            <InputLabel>LoRA</InputLabel>
-            <Select value={lora} onChange={(e) => setLora(e.target.value)} label="LoRA" disabled={!loras.length}>
-              <MenuItem value="">(none)</MenuItem>
-              {loras.map((l) => (
-                <MenuItem key={l} value={l}>
-                  {l}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          {lora && (
-            <Box sx={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 2 }}>
-              <Typography variant="caption">LoRA scale</Typography>
-              <Slider size="small" value={loraScale} min={0} max={2} step={0.05} onChange={(_, v) => setLoraScale(v as number)} />
-              <code>{loraScale.toFixed(2)}</code>
-            </Box>
-          )}
-        </Box>
+      <CreateFab
+        visible={!trashTab && !selectionActive && !pickerMode && !drawerOpen && viewerIndex === null}
+        isMobile={isPhone}
+        generating={api.generating}
+        progressLabel={progressLabel}
+        onClick={() => setDrawerOpen(true)}
+      />
 
-        {/* Prompt */}
-        <TextField
-          multiline
-          rows={4}
-          label="Prompt"
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+      <CreateStudioSheet
+        open={drawerOpen}
+        isMobile={isMobile}
+        onClose={() => setDrawerOpen(false)}
+        imageModels={imageModels}
+        loras={loras}
+        model={draft.model}
+        onModelChange={draft.setModel}
+        quality={draft.quality}
+        onQualityChange={draft.applyQuality}
+        lora={draft.lora}
+        onLoraChange={draft.setLora}
+        loraScale={draft.loraScale}
+        onLoraScaleChange={draft.setLoraScale}
+        advanced={draft.advanced}
+        onAdvancedChange={draft.setAdvanced}
+        prompt={draft.prompt}
+        onPromptChange={draft.setPrompt}
+        negativePrompt={draft.negativePrompt}
+        onNegativePromptChange={draft.setNegativePrompt}
+        width={draft.width}
+        height={draft.height}
+        onDimensionsChange={(w, h) => {
+          draft.setWidth(w);
+          draft.setHeight(h);
+        }}
+        steps={draft.steps}
+        onStepsChange={draft.setSteps}
+        guidance={draft.guidance}
+        onGuidanceChange={draft.setGuidance}
+        seed={draft.seed}
+        randomize={draft.randomize}
+        onSeedChange={draft.setSeed}
+        onRandomizeChange={draft.setRandomize}
+        onRollSeed={() => draft.setSeed(Math.floor(Math.random() * 1e9))}
+        refImages={draft.refImages}
+        onRemoveRef={(idx) => {
+          draft.setRefImages((prev) => prev.filter((_, i) => i !== idx));
+          if (idx === 0) draft.setPaintedMaskDataUrl(null);
+        }}
+        onUploadRefs={(files) => void handleUploadRefs(files)}
+        onPickFromGallery={() => {
+          setTrashTab(false);
+          setDrawerOpen(false);
+          setPickerMode(true);
+        }}
+        paintedMaskDataUrl={draft.paintedMaskDataUrl}
+        maskDilate={draft.maskDilate}
+        maskFeather={draft.maskFeather}
+        onMaskDilateChange={draft.setMaskDilate}
+        onMaskFeatherChange={draft.setMaskFeather}
+        onOpenMaskEditor={() => {
+          if (draft.refImages[0]) openMaskEditorFor(draft.refImages[0].previewUrl);
+        }}
+        onClearMask={() => draft.setPaintedMaskDataUrl(null)}
+        generating={api.generating}
+        cancelling={flex.cancelling}
+        isFlexBackend={flex.isFlexBackend}
+        flexStatus={flex.status}
+        needsHotSwap={flex.needsHotSwap}
+        denoiseEtaSec={flex.denoiseEtaSec}
+        denoiseSecPerStep={flex.denoiseSecPerStep}
+        apiError={api.error}
+        onGenerate={() => void handleGenerate()}
+        onCancel={() => {
+          abortRef.current?.abort();
+          void flex.cancelJob();
+          setPendingDims(null);
+        }}
+      />
+
+      {viewerIndex !== null && assets[viewerIndex] && (
+        <PhotoViewerOverlay
+          assets={assets}
+          currentIndex={viewerIndex}
+          onChangeIndex={setViewerIndex}
+          onClose={() => setViewerIndex(null)}
+          onEditAsset={(asset) => {
+            setViewerIndex(null);
+            draft.setRefImages([assetToRef(asset)]);
+            draft.setPaintedMaskDataUrl(null);
+            setDrawerOpen(true);
+          }}
+          onPaintMaskAsset={(asset) => {
+            setViewerIndex(null);
+            draft.setRefImages([assetToRef(asset)]);
+            draft.setPaintedMaskDataUrl(null);
+            openMaskEditorFor(asset.url);
+          }}
+          onReuseParams={(asset) => {
+            draft.applyAssetMetadata(asset);
+            setViewerIndex(null);
+            setDrawerOpen(true);
+          }}
+          onDownload={triggerAssetDownload}
+          onDelete={(a) => void handleDeleteIds([a.assetId])}
+          onPurge={(a) => setConfirmPurge({ kind: "ids", ids: [a.assetId] })}
+          onRestore={(a) => void handleRestoreIds([a.assetId])}
         />
-        <TextField
-          multiline
-          rows={2}
-          label="Negative prompt (optional)"
-          value={negativePrompt}
-          onChange={(e) => setNegativePrompt(e.target.value)}
-        />
+      )}
 
-        {/* Aspect ratio presets + params */}
-        <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-          <FormControl size="small">
-            <InputLabel>Aspect ratio</InputLabel>
-            <Select
-              value={useCustomSize ? -1 : aspectIdx}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (v < 0) setUseCustomSize(true);
-                else {
-                  setUseCustomSize(false);
-                  setAspectIdx(v);
-                }
-              }}
-              label="Aspect ratio"
-            >
-              {ASPECT_RATIOS.map((a, i) => (
-                <MenuItem key={i} value={i}>
-                  {a.label}
-                </MenuItem>
-              ))}
-              <MenuItem value={-1}>Custom</MenuItem>
-            </Select>
-          </FormControl>
-          {useCustomSize ? (
-            <Box sx={{ display: "flex", gap: 1 }}>
-              <TextField type="number" size="small" label="W" value={customW} onChange={(e) => setCustomW(+e.target.value)} />
-              <TextField type="number" size="small" label="H" value={customH} onChange={(e) => setCustomH(+e.target.value)} />
-            </Box>
-          ) : null}
-        </Box>
-
-        {/* Steps / guidance / seed */}
-        <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-          <TextField
-            type="number"
-            size="small"
-            label="Steps"
-            value={steps}
-            onChange={(e) => {
-              const v = Number(e.target.value) || 0;
-              setSteps(Math.max(1, Math.min(200, v)));
-            }}
-          />
-          <TextField
-            type="number"
-            size="small"
-            label="Guidance"
-            inputProps={{ step: 0.1 }}
-            value={guidance}
-            onChange={(e) => setGuidance(Number(e.target.value) || 0)}
-          />
-        </Box>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          <Button size="small" onClick={() => setLockSeed(!lockSeed)} color={lockSeed ? "primary" : "inherit"}>
-            {lockSeed ? "Locked" : "Randomize"}
-          </Button>
-          {!lockSeed && (
-            <IconButton size="small" onClick={() => setSeed(Math.floor(Math.random() * 1e9))}>
-              <RefreshIcon fontSize="inherit" />
-            </IconButton>
-          )}
-          <TextField type="number" size="small" label="Seed" value={seed} onChange={(e) => setSeed(+e.target.value || 0)} disabled={!lockSeed} sx={{ width: 200 }} />
-        </Box>
-
-        {/* Reference uploads + Paint Mask */}
-        <Box>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
-            <UploadIcon fontSize="inherit" />
-            <Typography variant="subtitle2">Reference images (optional)</Typography>
-          </Box>
-          <input
-            type="file"
-            multiple
-            accept="image/*"
-            style={{ display: "none" }}
-            id="ref-upload-input"
-            onChange={(e) => e.target.files && onRefUpload(e.target.files)}
-          />
-          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 0.5 }}>
-            <label htmlFor="ref-upload-input">
-              <Button component="span" size="small" variant="outlined" startIcon={<UploadIcon />}>
-                Upload
-              </Button>
-            </label>
-            {refImages.length > 0 && (
-              <Button size="small" color="primary" startIcon={<BrushIcon />} onClick={() => refImages[0]?.dataUrl && openMaskEditorFor(refImages[0].dataUrl)}>
-                Paint Mask
-              </Button>
-            )}
-            {refChips}
-          </Box>
-        </Box>
-
-        {/* Buttons */}
-        <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-          <Button
-            variant="contained"
-            color="primary"
-            disabled={!imageModels.length || !prompt.trim() || api.generating}
-            onClick={handleGenerate}
-          >
-            {api.generating ? "Generating…" : refImages.length ? "Edit" : "Generate"}
-          </Button>
-          <Button
-            color="error"
-            variant="outlined"
-            disabled={!api.generating}
-            onClick={handleCancel}
-          >
-            {cancelling ? "Cancelling..." : "Cancel"}
-          </Button>
-          {!isFlexBackend && (
-            <Tooltip title="Live progress unavailable; no Flex instance detected.">
-              <span style={{ opacity: 0.6 }}><InfoOutlined fontSize="inherit" /></span>
-            </Tooltip>
-          )}
-        </Box>
-
-        {/* Live job banner */}
-        {api.generating && (
-          <LiveJobStatusBanner
-            status={status}
-            targetModel={model}
-            active={api.generating}
-            kind="image"
-            needsHotSwap={needsHotSwap}
-            denoiseEtaSec={denoiseEtaSec}
-            denoiseSecPerStep={denoiseSecPerStep}
-            onCancel={handleCancel}
-            cancelling={cancelling}
-          />
-        )}
-      </Box>
-
-      {/* ============ RIGHT: Result + Gallery ============ */}
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 2, overflow: "hidden", height: "100%" }}>
-        <Divider flexItem sx={{ mb: 1 }}>Result</Divider>
-
-        {api.generating && (
-          <Box sx={{ textAlign: "center", my: 4 }}>
-            <CircularProgress />
-          </Box>
-        )}
-
-        {lastResult?.assets.map((a, i) => (
-          <Box key={a.assetId}>
-            <img src={a.url} style={{ width: "100%", borderRadius: 8, display: "block" }} />
-            {lastResult.timings_ms && (
-              <Typography variant="caption" color="text.secondary">
-                {`total ${(lastResult.timings_ms.total / 1000).toFixed(1)}s | text ${Math.round(lastResult.timings_ms.text ?? 0)}ms | dit ${Math.round(lastResult.timings_ms.dit ?? 0)}ms | vae ${Math.round(lastResult.timings_ms.vae ?? 0)}ms`}
-              </Typography>
-            )}
-            <Box sx={{ display: "flex", gap: 1, mt: 0.5 }}>
-              <Button size="small" href={a.url} download={`generated-${Date.now()}.png`} startIcon={<UploadIcon />}>
-                Download
-              </Button>
-              {i === 0 && (
-                <>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    onClick={() =>
-                      setRefImages([{ assetId: a.assetId, name: `gen-${a.assetId}`, dataUrl: a.url }, ...refImages.slice(0, 2)])}
-                  >
-                    Use as reference
-                  </Button>
-                  <Button size="small" variant="outlined" startIcon={<BrushIcon />} onClick={() => openMaskEditorFor(a.url)}>
-                    Paint Mask
-                  </Button>
-                </>
-              )}
-            </Box>
-          </Box>
-        ))}
-
-        {/* Gallery strip */}
-        <Box sx={{ overflow: "auto", flex: 1 }}>
-          <GalleryStrip refreshKey={galleryRefresh} onSelect={(assetId, url) => setRefImages([{ assetId, dataUrl: url, name: `gallery-${assetId.slice(0, 6)}` }])} />
-        </Box>
-      </Box>
-
-      {/* ====== Mask editor dialog (lazy-rendered) ====== */}
       {maskEditorOpen && maskSourceUrl && (
         <MaskEditorDialog
           open={maskEditorOpen}
           sourceUrl={maskSourceUrl}
           width={maskSourceDims.width}
           height={maskSourceDims.height}
-          maskDilatePx={maskDilate}
-          maskFeatherPx={maskFeather}
-          onExport={onMaskExport}
-          onCancel={() => setMaskEditorOpen(false)}
+          initialMaskDataUrl={draft.paintedMaskDataUrl}
+          maskDilatePx={draft.maskDilate}
+          maskFeatherPx={draft.maskFeather}
+          onExport={handleMaskExport}
+          onCancel={() => {
+            setMaskEditorOpen(false);
+            setDrawerOpen(true);
+          }}
         />
       )}
+
+      <StudioGuideDialog open={guideOpen} onClose={() => setGuideOpen(false)} />
+
+      {/* Permanent Delete / Empty Trash Confirmation Dialog */}
+      <Dialog
+        open={Boolean(confirmPurge)}
+        onClose={() => setConfirmPurge(null)}
+        maxWidth="xs"
+        fullWidth
+        style={{ zIndex: 1620 }}
+        sx={{ zIndex: 1620 }}
+      >
+        <DialogTitle>
+          {confirmPurge?.kind === "empty-trash"
+            ? "Empty trash?"
+            : "Delete permanently?"}
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            {confirmPurge?.kind === "empty-trash"
+              ? `Permanently delete all ${confirmPurge.count} item${confirmPurge.count === 1 ? "" : "s"} in Trash? Files will be removed from disk immediately and cannot be recovered.`
+              : confirmPurge
+                ? `Permanently delete ${confirmPurge.ids.length} image${confirmPurge.ids.length === 1 ? "" : "s"}? This removes the file${confirmPurge.ids.length === 1 ? "" : "s"} from disk immediately and cannot be undone.`
+                : ""}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, pb: 2 }}>
+          <Button onClick={() => setConfirmPurge(null)}>Cancel</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => void executePurgeConfirm()}
+          >
+            Delete permanently
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Snackbar
+        open={Boolean(snackbar)}
+        autoHideDuration={6000}
+        onClose={() => setSnackbar(null)}
+        message={snackbar?.message}
+        sx={{ zIndex: 1650 }}
+        action={
+          snackbar?.actionLabel && snackbar.onAction ? (
+            <Button
+              color="secondary"
+              size="small"
+              onClick={() => {
+                const fn = snackbar.onAction;
+                setSnackbar(null);
+                fn?.();
+              }}
+            >
+              {snackbar.actionLabel}
+            </Button>
+          ) : undefined
+        }
+      />
     </Box>
   );
 };

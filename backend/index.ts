@@ -21,6 +21,7 @@ import chat from './routes/chat';
 import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
+import { purgeExpiredMediaAssets } from './utils/mediaStore';
 
 interface SessionRequest extends Request {
   session: any;
@@ -221,6 +222,12 @@ try {
   database.init();
   startStatsHistoryCollector();
   startRemoteStatsPolling();
+
+  // Purge expired media assets (7-day soft-delete cleanup): once on boot, hourly thereafter
+  const PURGE_INTERVAL_MS = 3_600_000; // 1 hour
+  const PURGE_AGE_MS = 7 * 86_400_000; // 7 days
+  try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ }
+  setInterval(() => { try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ } }, PURGE_INTERVAL_MS);
 
   if (!config.agentMode) {
     startServerHealthChecks();

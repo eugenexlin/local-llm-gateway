@@ -12,7 +12,11 @@ import {
   saveMediaAsset,
   getMediaAssetForUser,
   listMediaAssetsForUser,
+  countMediaAssetsForUser,
   deleteMediaAssetForUser,
+  bulkDeleteMediaAssetsForUser,
+  emptyTrashForUser,
+  restoreMediaAsset,
 } from "../utils/mediaStore";
 
 /**
@@ -208,6 +212,9 @@ router.post(
       if (seed !== undefined) upstreamBody.seed = seed;
       if (lora !== undefined) upstreamBody.lora = lora;
       if (lora_scale !== undefined) upstreamBody.lora_scale = lora_scale;
+      if (negative_prompt !== undefined && negative_prompt !== "") {
+        upstreamBody.negative_prompt = negative_prompt;
+      }
       if (negative_prompt !== undefined) upstreamBody.negative_prompt = negative_prompt;
 
       const gatewayRequestId = mintGatewayRequestId();
@@ -246,6 +253,7 @@ router.post(
           height: json.height ?? null,
           metadata: {
             prompt,
+            ...(negative_prompt ? { negative_prompt } : {}),
             model: resolved.modelName,
             steps,
             guidance_scale,
@@ -322,6 +330,7 @@ router.post(
         seed,
         lora,
         lora_scale,
+        negative_prompt,
         conversationId,
         key_id,
       } = req.body as Record<string, unknown> & {
@@ -329,6 +338,7 @@ router.post(
         images?: (string | { assetId?: string; dataUrl?: string })[];
         mask?: string;
         prompt?: string;
+        negative_prompt?: string;
         conversationId?: string | null;
         key_id?: string;
       };
@@ -344,11 +354,11 @@ router.post(
         });
       }
 
-      // Resolve reference images: assetId -> base64 or direct base64
+      // Resolve reference images: assetId -> base64 or direct/data-URL base64
       const resolvedImages: string[] = [];
       for (const img of images || []) {
         if (typeof img === "string") {
-          resolvedImages.push(img); // already base64
+          resolvedImages.push(img.replace(/^data:.*?;base64,/, ""));
         } else if (img.assetId) {
           const found = getMediaAssetForUser(img.assetId, userId);
           if (!found) {
@@ -392,6 +402,9 @@ router.post(
       if (seed !== undefined) upstreamBody.seed = seed;
       if (lora !== undefined) upstreamBody.lora = lora;
       if (lora_scale !== undefined) upstreamBody.lora_scale = lora_scale;
+      if (negative_prompt !== undefined && negative_prompt !== "") {
+        upstreamBody.negative_prompt = negative_prompt;
+      }
 
       const gatewayRequestId = mintGatewayRequestId();
       const { statusCode, json } = await proxyImageRequest(
@@ -429,6 +442,7 @@ router.post(
           height: json.height ?? null,
           metadata: {
             prompt,
+            ...(negative_prompt ? { negative_prompt } : {}),
             model: resolved.modelName,
             steps,
             guidance_scale,
@@ -483,6 +497,100 @@ router.post(
 );
 
 /* ------------------------------------------------------------------ */
+/* POST /api/images/upload — Save studio photo upload(s) to gallery    */
+/* ------------------------------------------------------------------ */
+
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+router.post("/upload", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const body = req.body as {
+      dataUrl?: string;
+      name?: string;
+      width?: number;
+      height?: number;
+      images?: Array<{ dataUrl: string; name?: string; width?: number; height?: number }>;
+    };
+
+    const items = Array.isArray(body.images)
+      ? body.images
+      : body.dataUrl
+        ? [{ dataUrl: body.dataUrl, name: body.name, width: body.width, height: body.height }]
+        : [];
+
+    if (items.length === 0) {
+      return res.status(400).json({ error: "`dataUrl` or `images` array is required" });
+    }
+
+    const saved = [];
+    for (const item of items.slice(0, 20)) {
+      if (!item?.dataUrl || typeof item.dataUrl !== "string") continue;
+      const match = item.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        return res.status(400).json({ error: "Invalid image dataUrl format" });
+      }
+      const mimeType = match[1].toLowerCase();
+      if (!ALLOWED_UPLOAD_MIMES.has(mimeType)) {
+        return res.status(400).json({ error: `Unsupported image type: ${mimeType}` });
+      }
+      const buf = decodeBase64(match[2]);
+      if (!buf || buf.length === 0) {
+        return res.status(400).json({ error: "Invalid base64 image payload" });
+      }
+      const width =
+        typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0
+          ? Math.round(item.width)
+          : null;
+      const height =
+        typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0
+          ? Math.round(item.height)
+          : null;
+
+      const asset = saveMediaAsset({
+        userId,
+        conversationId: null,
+        kind: "upload",
+        mimeType,
+        data: buf,
+        width,
+        height,
+        metadata: {
+          source: "studio-upload",
+          ...(item.name ? { originalName: item.name } : {}),
+        },
+      });
+      saved.push({
+        assetId: asset.id,
+        url: asset.url,
+        kind: asset.kind,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        sizeBytes: asset.sizeBytes,
+        createdAt: asset.createdAt,
+        deletedAt: asset.deletedAt,
+        conversationId: asset.conversationId,
+        metadata: asset.metadata,
+      });
+    }
+
+    return res.json({ assets: saved });
+  } catch (error) {
+    console.error("Error uploading studio image:", error);
+    return res.status(500).json({ error: "Failed to upload image" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* GET /api/images — Paginated user gallery                            */
 /* ------------------------------------------------------------------ */
 
@@ -493,27 +601,40 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
 
     const kindParam = req.query.kind as string | string[] | undefined;
     let kinds: import("../utils/mediaStore").MediaAssetKind[] | undefined;
+    let includeStandaloneUploads = false;
     if (kindParam) {
       const valid = ["upload", "mask", "generated", "edited"];
       const arr = Array.isArray(kindParam) ? kindParam : [kindParam];
       kinds = arr.filter((k) => valid.includes(k)) as typeof kinds;
     }
-    // Default: return all image types except upload
-    if (!kinds) kinds = ["generated", "edited"];
+    // Default: studio creations + standalone studio uploads (excludes chat attachments)
+    if (!kinds || kinds.length === 0) {
+      kinds = ["generated", "edited"];
+      includeStandaloneUploads = true;
+    }
 
     const conversationId =
       typeof req.query.conversationId === "string"
         ? req.query.conversationId
         : undefined;
-    const limit = parseInt(String(req.query.limit ?? "50"), 10);
-    const offset = parseInt(String(req.query.offset ?? "0"), 10);
+    const includeDeleted = req.query.includeDeleted === "true";
+    const onlyDeleted = req.query.onlyDeleted === "true";
+    const parsedLimit = parseInt(String(req.query.limit ?? "50"), 10);
+    const parsedOffset = parseInt(String(req.query.offset ?? "0"), 10);
+    const limit = Number.isNaN(parsedLimit) ? 50 : Math.min(200, Math.max(1, parsedLimit));
+    const offset = Number.isNaN(parsedOffset) ? 0 : Math.max(0, parsedOffset);
 
-    const assets = listMediaAssetsForUser(userId, {
+    const queryOpts = {
       kind: kinds,
       conversationId,
-      limit: Number.isNaN(limit) ? 50 : Math.min(200, Math.max(1, limit)),
-      offset: Number.isNaN(offset) ? 0 : Math.max(0, offset),
-    });
+      includeDeleted,
+      onlyDeleted,
+      includeStandaloneUploads,
+    };
+
+    const assets = listMediaAssetsForUser(userId, { ...queryOpts, limit, offset });
+    const counted = countMediaAssetsForUser(userId, queryOpts);
+    const total = counted > 0 || assets.length === 0 ? counted : assets.length;
 
     res.json({
       assets: assets.map((a) => ({
@@ -525,16 +646,34 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
         height: a.height,
         sizeBytes: a.sizeBytes,
         createdAt: a.createdAt,
+        deletedAt: a.deletedAt,
         conversationId: a.conversationId,
         metadata: a.metadata,
       })),
-      total: assets.length,
+      total,
       limit,
       offset,
     });
   } catch (error) {
     console.error("Error listing image gallery:", error);
     res.status(500).json({ error: "Failed to list images" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* DELETE /api/images/trash — Permanently empty user's trash           */
+/* ------------------------------------------------------------------ */
+
+router.delete("/trash", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const count = emptyTrashForUser(userId);
+    return res.json({ deleted: count });
+  } catch (error) {
+    console.error("Error emptying image trash:", error);
+    return res.status(500).json({ error: "Failed to empty trash" });
   }
 });
 
@@ -551,7 +690,8 @@ router.delete("/:assetId", requireAuth, (req: SessionRequest, res: Response) => 
       ? req.params.assetId[0]
       : req.params.assetId;
 
-    const deleted = deleteMediaAssetForUser(assetId, userId);
+    const purge = req.query.purge === "true";
+    const deleted = deleteMediaAssetForUser(assetId, userId, { purge });
     if (!deleted) {
       return res.status(404).json({ error: "Image asset not found" });
     }
@@ -559,6 +699,54 @@ router.delete("/:assetId", requireAuth, (req: SessionRequest, res: Response) => 
   } catch (error) {
     console.error("Error deleting image asset:", error);
     return res.status(500).json({ error: "Failed to delete image asset" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/images/bulk-delete                                        */
+/* ------------------------------------------------------------------ */
+
+router.post("/bulk-delete", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const { assetIds, purge } = req.body as { assetIds?: string[]; purge?: boolean };
+    if (!Array.isArray(assetIds) || assetIds.length === 0) {
+      return res.status(400).json({ error: "`assetIds` array is required" });
+    }
+
+    const count = bulkDeleteMediaAssetsForUser(assetIds, userId, {
+      purge: Boolean(purge),
+    });
+    return res.json({ deleted: count });
+  } catch (error) {
+    console.error("Error bulk-deleting image assets:", error);
+    return res.status(500).json({ error: "Failed to bulk-delete image assets" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/images/restore/:assetId                                   */
+/* ------------------------------------------------------------------ */
+
+router.post("/restore/:assetId", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const assetId = Array.isArray(req.params.assetId)
+      ? req.params.assetId[0]
+      : req.params.assetId;
+
+    const restored = restoreMediaAsset(assetId, userId);
+    if (!restored) {
+      return res.status(404).json({ error: "Asset not found or not in trash" });
+    }
+    return res.json({ restored: true });
+  } catch (error) {
+    console.error("Error restoring image asset:", error);
+    return res.status(500).json({ error: "Failed to restore image asset" });
   }
 });
 

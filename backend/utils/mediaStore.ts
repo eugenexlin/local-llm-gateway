@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import * as database from "../database";
+import { embedPngMetadata } from "./pngText";
 
 export type MediaAssetKind = "upload" | "mask" | "generated" | "edited";
 
@@ -17,6 +18,7 @@ export interface MediaAssetRecord {
   filePath: string;
   metadata: Record<string, unknown>;
   createdAt: number;
+  deletedAt: number | null;
   url: string;
 }
 
@@ -64,6 +66,7 @@ function rowToAsset(row: any): MediaAssetRecord {
     filePath: row.file_path,
     metadata,
     createdAt: row.created_at,
+    deletedAt: row.deleted_at ?? null,
     url: `/api/media/${encodeURIComponent(row.id)}`,
   };
 }
@@ -91,15 +94,22 @@ export function saveMediaAsset(input: {
   const absPath = path.join(rootDir, relativePath);
 
   fs.mkdirSync(path.dirname(absPath), { recursive: true });
-  fs.writeFileSync(absPath, input.data);
+
+  // Embed generation metadata into the PNG tEXt chunk (self-documenting files)
+  const dataToWrite =
+    input.mimeType === "image/png" && input.metadata
+      ? embedPngMetadata(input.data, input.metadata)
+      : input.data;
+
+  fs.writeFileSync(absPath, dataToWrite);
 
   const now = Date.now();
   const metadataJson = JSON.stringify(input.metadata || {});
 
   db.prepare(
     `INSERT INTO media_assets (
-      id, user_id, conversation_id, kind, mime_type, width, height, size_bytes, file_path, metadata_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, user_id, conversation_id, kind, mime_type, width, height, size_bytes, file_path, metadata_json, created_at, deleted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     id,
     input.userId,
@@ -126,6 +136,7 @@ export function saveMediaAsset(input: {
     filePath: relativePath,
     metadata: input.metadata || {},
     createdAt: now,
+    deletedAt: null,
     url: `/api/media/${encodeURIComponent(id)}`,
   };
 }
@@ -157,25 +168,32 @@ export function getMediaAssetForUser(
   return { asset, diskPath };
 }
 
-export function listMediaAssetsForUser(
-  userId: string,
-  options: {
-    kind?: MediaAssetKind | MediaAssetKind[];
-    conversationId?: string;
-    limit?: number;
-    offset?: number;
-  } = {},
-): MediaAssetRecord[] {
-  const db = database.getDb();
-  if (!db) return [];
+export interface ListMediaAssetsOptions {
+  kind?: MediaAssetKind | MediaAssetKind[];
+  conversationId?: string;
+  includeDeleted?: boolean;
+  onlyDeleted?: boolean;
+  includeStandaloneUploads?: boolean;
+  limit?: number;
+  offset?: number;
+}
 
+function buildMediaFilterClauses(
+  userId: string,
+  options: ListMediaAssetsOptions,
+): { whereSql: string; params: unknown[] } {
   const clauses = ["user_id = ?"];
   const params: unknown[] = [userId];
 
   if (options.kind) {
     const kinds = Array.isArray(options.kind) ? options.kind : [options.kind];
     if (kinds.length > 0) {
-      clauses.push(`kind IN (${kinds.map(() => "?").join(", ")})`);
+      const inClause = `kind IN (${kinds.map(() => "?").join(", ")})`;
+      if (options.includeStandaloneUploads && !kinds.includes("upload")) {
+        clauses.push(`(${inClause} OR (kind = 'upload' AND conversation_id IS NULL))`);
+      } else {
+        clauses.push(inClause);
+      }
       params.push(...kinds);
     }
   }
@@ -183,14 +201,48 @@ export function listMediaAssetsForUser(
     clauses.push("conversation_id = ?");
     params.push(options.conversationId);
   }
+  if (options.onlyDeleted) {
+    clauses.push("deleted_at IS NOT NULL");
+  } else if (!options.includeDeleted) {
+    clauses.push("deleted_at IS NULL");
+  }
 
+  return { whereSql: clauses.join(" AND "), params };
+}
+
+export function countMediaAssetsForUser(
+  userId: string,
+  options: ListMediaAssetsOptions = {},
+): number {
+  const db = database.getDb();
+  if (!db) return 0;
+
+  const { whereSql, params } = buildMediaFilterClauses(userId, options);
+  const row = db
+    .prepare(`SELECT COUNT(*) as cnt FROM media_assets WHERE ${whereSql}`)
+    .get(...params) as { cnt?: number } | undefined;
+  return row?.cnt ?? 0;
+}
+
+export function listMediaAssetsForUser(
+  userId: string,
+  options: ListMediaAssetsOptions = {},
+): MediaAssetRecord[] {
+  const db = database.getDb();
+  if (!db) return [];
+
+  const { whereSql, params } = buildMediaFilterClauses(userId, options);
   const limit = Math.min(200, Math.max(1, options.limit ?? 50));
   const offset = Math.max(0, options.offset ?? 0);
   params.push(limit, offset);
 
+  const orderBy = options.onlyDeleted
+    ? "deleted_at DESC, created_at DESC"
+    : "created_at DESC";
+
   const rows = db
     .prepare(
-      `SELECT * FROM media_assets WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      `SELECT * FROM media_assets WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
     )
     .all(...params);
 
@@ -207,9 +259,13 @@ function unlinkQuietly(filePath: string): void {
   }
 }
 
+/**
+ * Soft-delete (default) or hard-delete (purge=true) a single asset.
+ */
 export function deleteMediaAssetForUser(
   assetId: string,
   userId: string,
+  options?: { purge?: boolean },
 ): boolean {
   const db = database.getDb();
   if (!db) return false;
@@ -217,14 +273,135 @@ export function deleteMediaAssetForUser(
   const found = getMediaAssetForUser(assetId, userId);
   if (!found) return false;
 
-  const res = db
-    .prepare(`DELETE FROM media_assets WHERE id = ? AND user_id = ?`)
-    .run(assetId, userId);
-  if (res.changes > 0) {
-    unlinkQuietly(found.diskPath);
-    return true;
+  if (options?.purge) {
+    const res = db
+      .prepare(`DELETE FROM media_assets WHERE id = ? AND user_id = ?`)
+      .run(assetId, userId);
+    if (res.changes > 0) {
+      unlinkQuietly(found.diskPath);
+      return true;
+    }
+    return false;
   }
-  return false;
+
+  // Soft-delete: stamp deleted_at, leave file on disk
+  const res = db
+    .prepare(`UPDATE media_assets SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+    .run(Date.now(), assetId, userId);
+  return res.changes > 0;
+}
+
+/**
+ * Restore a soft-deleted asset.  Returns true if a row transitioned from
+ * deleted -> active (i.e. it was in the trash and is now back).
+ */
+export function restoreMediaAsset(assetId: string, userId: string): boolean {
+  const db = database.getDb();
+  if (!db) return false;
+  const res = db
+    .prepare(`UPDATE media_assets SET deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`)
+    .run(assetId, userId);
+  return res.changes > 0;
+}
+
+/**
+ * Bulk soft-delete (default) or bulk hard-delete (`purge: true`).
+ * Soft-delete stamps `deleted_at` idempotently; hard-delete removes rows and
+ * unlinks files from disk immediately.
+ */
+export function bulkDeleteMediaAssetsForUser(
+  assetIds: string[],
+  userId: string,
+  options?: { purge?: boolean },
+): number {
+  const db = database.getDb();
+  if (!db) return 0;
+  if (!assetIds.length) return 0;
+
+  const placeholders = assetIds.map(() => "?").join(", ");
+
+  if (options?.purge) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM media_assets WHERE user_id = ? AND id IN (${placeholders})`,
+      )
+      .all(userId, ...assetIds) as any[];
+
+    for (const row of rows) {
+      try {
+        unlinkQuietly(resolveAssetDiskPath(rowToAsset(row)));
+      } catch {
+        // ignore path resolution issues
+      }
+    }
+
+    const res = db
+      .prepare(
+        `DELETE FROM media_assets WHERE user_id = ? AND id IN (${placeholders})`,
+      )
+      .run(userId, ...assetIds);
+    return res.changes ?? 0;
+  }
+
+  const res = db
+    .prepare(
+      `UPDATE media_assets SET deleted_at = ? WHERE user_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+    )
+    .run(Date.now(), userId, ...assetIds);
+  return res.changes ?? 0;
+}
+
+/**
+ * Permanently remove all soft-deleted assets belonging to a user and unlink
+ * their on-disk files immediately.
+ */
+export function emptyTrashForUser(userId: string): number {
+  const db = database.getDb();
+  if (!db) return 0;
+
+  const rows = db
+    .prepare(`SELECT * FROM media_assets WHERE user_id = ? AND deleted_at IS NOT NULL`)
+    .all(userId) as any[];
+
+  for (const row of rows) {
+    try {
+      unlinkQuietly(resolveAssetDiskPath(rowToAsset(row)));
+    } catch {
+      // ignore path resolution issues
+    }
+  }
+
+  const res = db
+    .prepare(`DELETE FROM media_assets WHERE user_id = ? AND deleted_at IS NOT NULL`)
+    .run(userId);
+  return res.changes ?? 0;
+}
+
+/**
+ * Permanently remove assets whose `deleted_at` is older than maxAgeMs.
+ * Also unlinks the on-disk file.  Returns count of purged rows.
+ */
+export function purgeExpiredMediaAssets(maxAgeMs: number): number {
+  const db = database.getDb();
+  if (!db) return 0;
+
+  const cutoff = Date.now() - maxAgeMs;
+  const rows = db
+    .prepare(`SELECT * FROM media_assets WHERE deleted_at IS NOT NULL AND deleted_at < ?`)
+    .all(cutoff) as any[];
+
+  let purged = 0;
+  for (const row of rows) {
+    try {
+      const asset = rowToAsset(row);
+      unlinkQuietly(resolveAssetDiskPath(asset));
+    } catch {
+      // ignore path resolution issues during sweep
+    }
+    db.prepare(`DELETE FROM media_assets WHERE id = ?`).run(row.id);
+    purged++;
+  }
+  return purged;
 }
 
 export function deleteMediaAssetsForConversation(

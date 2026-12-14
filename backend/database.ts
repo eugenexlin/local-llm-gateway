@@ -264,8 +264,17 @@ function createSchema(): void {
 
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_user_listing ON conversations(user_id, archived, pinned DESC, updated_at DESC)`);
   db!.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_events_conv_seq ON conversation_events(conversation_id, seq)`);
+  // Migration: add deleted_at column for soft-delete (guarded so re-runs are safe)
+  try {
+    const cols = db!.prepare("PRAGMA table_info('media_assets')").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "deleted_at")) {
+      db!.exec("ALTER TABLE media_assets ADD COLUMN deleted_at INTEGER DEFAULT NULL");
+    }
+  } catch {}
+
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_user_created ON media_assets(user_id, created_at DESC)`);
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_conversation ON media_assets(conversation_id)`);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_deleted ON media_assets(user_id, deleted_at)`);
 }
 
 export function createApiKey({ id, name, key_hash, key_prefix, description, user_id }: {

@@ -53,7 +53,12 @@ jest.mock("../utils/mediaStore", () => ({
   })),
   getMediaAssetForUser: jest.fn(() => null),
   listMediaAssetsForUser: jest.fn(() => []),
+  countMediaAssetsForUser: jest.fn(() => 0),
   deleteMediaAssetForUser: jest.fn(() => true),
+  bulkDeleteMediaAssetsForUser: jest.fn(() => 0),
+  emptyTrashForUser: jest.fn(() => 0),
+  restoreMediaAsset: jest.fn(() => false),
+  purgeExpiredMediaAssets: jest.fn(() => 0),
   getMediaRootDir: jest.fn(() => "/tmp/test-media"),
 }));
 
@@ -297,6 +302,60 @@ describe("/api/images routes", () => {
         expect.objectContaining({ kind: ["edited"], limit: 10 }),
       );
     });
+
+    it("passes onlyDeleted and returns true total count from countMediaAssetsForUser", async () => {
+      (mediaStore.countMediaAssetsForUser as jest.Mock).mockReturnValue(42);
+      const response = await makeRequest(app, port, "GET", "/api/images?onlyDeleted=true&limit=12&offset=12");
+      expect(response.statusCode).toBe(200);
+      expect(response.json.total).toBe(42);
+      expect(mediaStore.listMediaAssetsForUser).toHaveBeenCalledWith(
+        "user-1",
+        expect.objectContaining({ onlyDeleted: true, includeStandaloneUploads: true, limit: 12, offset: 12 }),
+      );
+    });
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* POST /api/images/upload                                           */
+  /* ---------------------------------------------------------------- */
+
+  describe("POST /upload", () => {
+    it("returns 401 without auth", async () => {
+      const { statusCode } = await makeRequest(app, port, "POST", "/api/images/upload", { dataUrl: "data:image/png;base64,AAAA" }, "");
+      expect(statusCode).toBe(401);
+    });
+
+    it("returns 400 when payload is missing or invalid", async () => {
+      const missing = await makeRequest(app, port, "POST", "/api/images/upload", {});
+      expect(missing.statusCode).toBe(400);
+      const bad = await makeRequest(app, port, "POST", "/api/images/upload", { dataUrl: "not-a-data-url" });
+      expect(bad.statusCode).toBe(400);
+    });
+
+    it("saves uploaded studio images with kind upload and null conversationId", async () => {
+      const response = await makeRequest(app, port, "POST", "/api/images/upload", {
+        images: [
+          {
+            dataUrl: `data:image/png;base64,${Buffer.from("PNGDATA").toString("base64")}`,
+            name: "photo.png",
+            width: 800,
+            height: 600,
+          },
+        ],
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json.assets).toHaveLength(1);
+      expect(mediaStore.saveMediaAsset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "user-1",
+          conversationId: null,
+          kind: "upload",
+          mimeType: "image/png",
+          width: 800,
+          height: 600,
+        }),
+      );
+    });
   });
 
   /* ---------------------------------------------------------------- */
@@ -314,11 +373,100 @@ describe("/api/images routes", () => {
       const response = await makeRequest(app, port, "DELETE", "/api/images/asset-abc");
       expect(response.statusCode).toBe(200);
       expect(response.json.deleted).toBe(true);
+      expect(mediaStore.deleteMediaAssetForUser).toHaveBeenCalledWith("asset-abc", "user-1", { purge: false });
     });
 
     it("returns 404 when the asset does not exist", async () => {
       (mediaStore.deleteMediaAssetForUser as jest.Mock).mockReturnValue(false);
       const response = await makeRequest(app, port, "DELETE", "/api/images/nonexistent");
+      expect(response.statusCode).toBe(404);
+    });
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* POST /api/images/bulk-delete                                       */
+  /* ---------------------------------------------------------------- */
+
+  describe("POST /api/images/bulk-delete", () => {
+    it("returns 401 without auth", async () => {
+      const { statusCode } = await makeRequest(app, port, "POST", "/api/images/bulk-delete", { assetIds: ["a"] }, "");
+      expect(statusCode).toBe(401);
+    });
+
+    it("returns 400 when assetIds is missing", async () => {
+      const { statusCode } = await makeRequest(app, port, "POST", "/api/images/bulk-delete", {});
+      expect(statusCode).toBe(400);
+    });
+
+    it("bulk-deletes assets and returns count", async () => {
+      (mediaStore.bulkDeleteMediaAssetsForUser as jest.Mock).mockReturnValue(3);
+      const response = await makeRequest(app, port, "POST", "/api/images/bulk-delete", {
+        assetIds: ["a1", "a2", "a3"],
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json.deleted).toBe(3);
+      expect(mediaStore.bulkDeleteMediaAssetsForUser).toHaveBeenCalledWith(
+        ["a1", "a2", "a3"],
+        "user-1",
+        { purge: false },
+      );
+    });
+
+    it("supports immediate permanent purge on bulk-delete", async () => {
+      (mediaStore.bulkDeleteMediaAssetsForUser as jest.Mock).mockReturnValue(2);
+      const response = await makeRequest(app, port, "POST", "/api/images/bulk-delete", {
+        assetIds: ["a1", "a2"],
+        purge: true,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json.deleted).toBe(2);
+      expect(mediaStore.bulkDeleteMediaAssetsForUser).toHaveBeenCalledWith(
+        ["a1", "a2"],
+        "user-1",
+        { purge: true },
+      );
+    });
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* DELETE /api/images/trash                                          */
+  /* ---------------------------------------------------------------- */
+
+  describe("DELETE /api/images/trash", () => {
+    it("returns 401 without auth", async () => {
+      const { statusCode } = await makeRequest(app, port, "DELETE", "/api/images/trash", undefined, "");
+      expect(statusCode).toBe(401);
+    });
+
+    it("empties trash for the authenticated user", async () => {
+      (mediaStore.emptyTrashForUser as jest.Mock).mockReturnValue(5);
+      const response = await makeRequest(app, port, "DELETE", "/api/images/trash");
+      expect(response.statusCode).toBe(200);
+      expect(response.json.deleted).toBe(5);
+      expect(mediaStore.emptyTrashForUser).toHaveBeenCalledWith("user-1");
+    });
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* POST /api/images/restore/:assetId                                  */
+  /* ---------------------------------------------------------------- */
+
+  describe("POST /api/images/restore/:assetId", () => {
+    it("returns 401 without auth", async () => {
+      const { statusCode } = await makeRequest(app, port, "POST", "/api/images/restore/abc", undefined, "");
+      expect(statusCode).toBe(401);
+    });
+
+    it("restores a soft-deleted asset", async () => {
+      (mediaStore.restoreMediaAsset as jest.Mock).mockReturnValue(true);
+      const response = await makeRequest(app, port, "POST", "/api/images/restore/abc");
+      expect(response.statusCode).toBe(200);
+      expect(response.json.restored).toBe(true);
+    });
+
+    it("returns 404 when asset not in trash", async () => {
+      (mediaStore.restoreMediaAsset as jest.Mock).mockReturnValue(false);
+      const response = await makeRequest(app, port, "POST", "/api/images/restore/abc");
       expect(response.statusCode).toBe(404);
     });
   });

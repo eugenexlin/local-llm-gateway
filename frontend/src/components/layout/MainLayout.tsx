@@ -1,5 +1,6 @@
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback } from "react";
 import { Box, useMediaQuery } from "@mui/material";
+import { useLocation } from "react-router-dom";
 import DrawerNavigation from "./DrawerNavigation";
 import theme from "../../theme";
 import { DashboardMetricsProvider } from "../../context/DashboardMetricsContext";
@@ -12,6 +13,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   const [mainMargin, setMainMargin] = useState("0px");
   const [firstRender, setFirstRender] = useState<boolean>(true);
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
+  const location = useLocation();
+  const isFullBleed = location.pathname === "/images";
 
   const handleMarginChange = useCallback((margin: string) => {
     setMainMargin(margin);
@@ -37,7 +40,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           overflow: "auto",
           display: "flex",
           flexGrow: 1,
-          p: isMobile ? 1 : 3,
+          p: isFullBleed ? 0 : isMobile ? 1 : 3,
           ml: mainMargin,
           transition: firstRender ? "" : "margin-left 0.2s ease",
         }}
@@ -45,8 +48,9 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
       >
         <Box
           sx={{
-            maxWidth: 1200,
-            mx: "auto",
+            maxWidth: isFullBleed ? "none" : 1200,
+            width: isFullBleed ? "100%" : undefined,
+            mx: isFullBleed ? 0 : "auto",
             display: "flex",
             flexGrow: 1,
             flexDirection: "column",

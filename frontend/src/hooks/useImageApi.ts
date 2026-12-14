@@ -1,7 +1,7 @@
 /**
  * useImageApi — thin wrapper around /api/images/* for the Image Studio.
  */
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                                */
@@ -34,7 +34,15 @@ export interface ImageEditParams {
   seed?: number;
   lora?: string;
   lora_scale?: number;
+  negative_prompt?: string;
   conversationId?: string;
+}
+
+export interface StudioUploadItem {
+  dataUrl: string;
+  name?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface ImageResultAsset {
@@ -64,6 +72,7 @@ export interface GalleryAsset {
   height: number | null;
   sizeBytes: number;
   createdAt: number;
+  deletedAt?: number | null;
   conversationId: string | null;
   metadata: Record<string, unknown>;
 }
@@ -140,24 +149,97 @@ export function useImageApi() {
     async (opts?: {
       kind?: string;
       conversationId?: string;
+      includeDeleted?: boolean;
+      onlyDeleted?: boolean;
       limit?: number;
       offset?: number;
     }): Promise<GalleryResponse> => {
       const parts: string[] = [];
       if (opts?.kind) parts.push(`kind=${encodeURIComponent(opts.kind)}`);
       if (opts?.conversationId) parts.push(`conversationId=${encodeURIComponent(opts.conversationId)}`);
-      parts.push(`limit=${encodeURIComponent(String(opts?.limit ?? 30))}`);
+      if (opts?.includeDeleted) parts.push(`includeDeleted=true`);
+      if (opts?.onlyDeleted) parts.push(`onlyDeleted=true`);
+      parts.push(`limit=${encodeURIComponent(String(opts?.limit ?? 48))}`);
       parts.push(`offset=${encodeURIComponent(String(opts?.offset ?? 0))}`);
       return request<GalleryResponse>(`${API_BASE}?${parts.join("&")}`);
     },
     [],
   );
 
-  const remove = useCallback(async (assetId: string): Promise<void> => {
-    await request(`${API_BASE}/${encodeURIComponent(assetId)}`, {
+  const upload = useCallback(
+    async (images: StudioUploadItem[]): Promise<GalleryAsset[]> => {
+      const res = await request<{ assets: GalleryAsset[] }>(`${API_BASE}/upload`, {
+        method: "POST",
+        body: JSON.stringify({ images }),
+      });
+      return res.assets;
+    },
+    [],
+  );
+
+  const remove = useCallback(async (assetId: string, purge = false): Promise<void> => {
+    await request(`${API_BASE}/${encodeURIComponent(assetId)}${purge ? "?purge=true" : ""}`, {
       method: "DELETE",
     });
   }, []);
 
-  return { generating, error, generate, edit, list, remove };
+  const removeMany = useCallback(async (assetIds: string[], purge = false): Promise<number> => {
+    const res = await request<{ deleted: number }>(`${API_BASE}/bulk-delete`, {
+      method: "POST",
+      body: JSON.stringify(purge ? { assetIds, purge: true } : { assetIds }),
+    });
+    return res.deleted;
+  }, []);
+
+  const emptyTrash = useCallback(async (): Promise<number> => {
+    const res = await request<{ deleted: number }>(`${API_BASE}/trash`, {
+      method: "DELETE",
+    });
+    return res.deleted;
+  }, []);
+
+  const restore = useCallback(async (assetId: string): Promise<void> => {
+    await request(`${API_BASE}/restore/${encodeURIComponent(assetId)}`, {
+      method: "POST",
+    });
+  }, []);
+
+  const restoreMany = useCallback(async (assetIds: string[]): Promise<void> => {
+    await Promise.all(
+      assetIds.map((id) =>
+        request(`${API_BASE}/restore/${encodeURIComponent(id)}`, {
+          method: "POST",
+        }).catch(() => undefined),
+      ),
+    );
+  }, []);
+
+  return useMemo(
+    () => ({
+      generating,
+      error,
+      generate,
+      edit,
+      list,
+      upload,
+      remove,
+      removeMany,
+      emptyTrash,
+      restore,
+      restoreMany,
+    }),
+    [
+      generating,
+      error,
+      generate,
+      edit,
+      list,
+      upload,
+      remove,
+      removeMany,
+      emptyTrash,
+      restore,
+      restoreMany,
+    ],
+  );
 }
