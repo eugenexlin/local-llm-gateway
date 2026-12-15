@@ -305,7 +305,7 @@ const ImageStudio: React.FC = () => {
 
   /** Navigate to a viewer index by asset ID (replace mode for swipe). */
   const navigateToIndex = useCallback(
-    (idx: number) => {
+    (idx: number, _animate?: boolean) => {
       const a = feed.assets[idx];
       if (a) navigate(`/images/view/${a.assetId}`, { replace: true });
     },
