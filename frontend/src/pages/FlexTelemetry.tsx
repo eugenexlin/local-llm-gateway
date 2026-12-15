@@ -2618,7 +2618,7 @@ const FlexTelemetry: React.FC = () => {
                     </Typography>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
                       {snapshot.performance.mtp_drafts > 0
-                        ? `${(snapshot.performance.mtp_acceptance_rate * 100).toFixed(1)}% (${snapshot.performance.mtp_accepts}/${snapshot.performance.mtp_drafts})`
+                        ? `${(snapshot.performance.mtp_acceptance_rate).toFixed(1)}% (${snapshot.performance.mtp_accepts}/${snapshot.performance.mtp_drafts})`
                         : snapshot.active_model.mtp_enabled
                           ? "No drafts yet"
                           : "Disabled"}

@@ -269,6 +269,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       }
     } else if (!st.moved && st.mode !== "pinch") {
       const now = Date.now();
+      // Ignore the first tap of a double-tap so the zoom gesture stays intact.
       if (now - st.lastTapAt < 280) {
         toggleDoubleZoom();
         st.lastTapAt = 0;
@@ -338,7 +339,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           onTouchMove={onStageTouchMove}
           onTouchEnd={onStageTouchEnd}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setChromeVisible((v) => !v);
+            // Tapping the black backdrop area (not the image itself) dismisses
+            // the viewer, matching mobile gallery muscle-memory for "back".
+            if (e.target === e.currentTarget) {
+              onClose();
+            }
           }}
         >
           {/* 3-Pane Carousel Track (Previous | Current | Next) */}

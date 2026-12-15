@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Button,
@@ -11,6 +11,7 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
+import { useNavigate, useParams } from "react-router-dom";
 import { useServerContext } from "../context/ServerContext";
 import { useImageApi, type GalleryAsset, type ImageJobSnapshot } from "../hooks/useImageApi";
 import { useFlexJobStatus } from "../hooks/useFlexJobStatus";
@@ -32,6 +33,10 @@ const ImageStudio: React.FC = () => {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
   const isPhone = useMediaQuery(theme.breakpoints.down("sm"));
+
+  const navigate = useNavigate();
+  const params = useParams<{ assetId?: string }>();
+  const didMountOnceRef = useRef(false);
 
   const { serverConfig } = useServerContext();
   const imageModels = useMemo(
@@ -62,6 +67,35 @@ const ImageStudio: React.FC = () => {
     onSnackbar: setSnackbar,
   });
 
+  // ---- Router-driven viewer state ------------------------------------------
+  // When route has :assetId param, sync feed.viewerIndex to match (or close).
+  useEffect(() => {
+    if (!params.assetId) return;
+    const idx = feed.assets.findIndex((a) => a.assetId === params.assetId);
+    if (idx >= 0) feed.setViewerIndex(idx);
+    else navigate("/images", { replace: true });
+  }, [params.assetId]);
+
+  // Once we're back on /images without an assetId and the viewer is open
+  // because of a previous history push, make sure it gets closed cleanly.
+  useEffect(() => {
+    if (!params.assetId && feed.viewerIndex !== null) {
+      feed.setViewerIndex(null);
+    }
+  }, [params.assetId]);
+
+  // Close the viewer if assets are filtered out while the URL is still set.
+  const activeAsset = params.assetId
+    ? feed.assets.find((a) => a.assetId === params.assetId)
+    : null;
+  useEffect(() => {
+    if (activeAsset) return;
+    if (!params.assetId || !didMountOnceRef.current) return;
+    navigate("/images", { replace: true });
+  }, [activeAsset, params.assetId, navigate]);
+  didMountOnceRef.current = true;
+  // -------------------------------------------------------------------------
+
   const handleServerJobCompleted = useCallback(
     async (job: ImageJobSnapshot) => {
       const targetId = job.assets[job.assets.length - 1]?.assetId;
@@ -69,17 +103,17 @@ const ImageStudio: React.FC = () => {
       const fresh = await feed.fetchGallery(0, false, false, true);
       const targetIdx = targetId ? fresh.findIndex((a) => a.assetId === targetId) : 0;
 
+      const openViewer = targetIdx >= 0 && targetId;
       if (job.count > 1) {
         setSnackbar({
           message: `${job.assets.length} images ready`,
           actionLabel: targetIdx >= 0 ? "View" : undefined,
-          onAction:
-            targetIdx >= 0
-              ? () => {
-                  setDrawerOpen(false);
-                  feed.setViewerIndex(targetIdx);
-                }
-              : undefined,
+          onAction: openViewer
+            ? () => {
+                setDrawerOpen(false);
+                navigate(`/images/view/${targetId}`);
+              }
+            : undefined,
         });
         return;
       }
@@ -90,15 +124,15 @@ const ImageStudio: React.FC = () => {
           actionLabel: "View",
           onAction: () => {
             setDrawerOpen(false);
-            feed.setViewerIndex(targetIdx);
+            navigate(`/images/view/${targetId}`);
           },
         });
-      } else if (targetIdx >= 0) {
+      } else if (openViewer) {
         setDrawerOpen(false);
-        feed.setViewerIndex(targetIdx);
+        navigate(`/images/view/${targetId}`);
       }
     },
-    [feed],
+    [feed, navigate],
   );
 
   const serverJobs = useServerImageJobs({
@@ -223,6 +257,22 @@ const ImageStudio: React.FC = () => {
     name: `gallery-${a.assetId.slice(0, 6)}`,
   });
 
+  /** Navigate to the viewer route for a given asset, replacing any /images/view/:id */
+  const openViewer = useCallback(
+    (asset: GalleryAsset) => navigate(`/images/view/${asset.assetId}`),
+    [navigate],
+  );
+
+  /** Close the viewer by navigating back to /images (preserves history) */
+  const closeViewer = useCallback(() => {
+    // If we're on /images/view/:id, go back. Otherwise just set index to null.
+    if (params.assetId) {
+      navigate("/images");
+    } else {
+      feed.setViewerIndex(null);
+    }
+  }, [navigate, params.assetId, feed]);
+
   const activeJob = serverJobs.activeJob;
   const batchPrefix =
     activeJob && activeJob.count > 1
@@ -253,6 +303,17 @@ const ImageStudio: React.FC = () => {
     [draft.refImages],
   );
 
+  /** Navigate to a viewer index by asset ID (replace mode for swipe). */
+  const navigateToIndex = useCallback(
+    (idx: number) => {
+      const a = feed.assets[idx];
+      if (a) navigate(`/images/view/${a.assetId}`, { replace: true });
+    },
+    [navigate, feed.assets],
+  );
+
+  const isViewing = feed.viewerIndex !== null && feed.assets[feed.viewerIndex] != null;
+
   return (
     <Box sx={{ position: "relative", width: "100%", height: "100dvh", overflow: "hidden" }}>
       <GalleryView
@@ -274,10 +335,7 @@ const ImageStudio: React.FC = () => {
         onRefresh={handlePullRefresh}
         onLoadMore={feed.loadMore}
         onShimmerClick={() => setDrawerOpen(true)}
-        onOpenViewer={(asset) => {
-          const idx = feed.assets.findIndex((a) => a.assetId === asset.assetId);
-          if (idx >= 0) feed.setViewerIndex(idx);
-        }}
+        onOpenViewer={openViewer}
         onPickAsset={(asset) => {
           draft.setRefImages((prev) =>
             prev.some((r) => r.assetId === asset.assetId) || prev.length >= 4
@@ -326,7 +384,7 @@ const ImageStudio: React.FC = () => {
           !selectionActive &&
           !pickerMode &&
           !drawerOpen &&
-          feed.viewerIndex === null
+          !isViewing
         }
         isMobile={isPhone}
         generating={serverJobs.generating}
@@ -406,32 +464,32 @@ const ImageStudio: React.FC = () => {
         onCancel={() => void handleCancelJob()}
       />
 
-      {feed.viewerIndex !== null && feed.assets[feed.viewerIndex] && (
+      {isViewing && (
         <PhotoViewerOverlay
           assets={feed.assets}
-          currentIndex={feed.viewerIndex}
-          onChangeIndex={feed.setViewerIndex}
-          onClose={() => feed.setViewerIndex(null)}
+          currentIndex={feed.viewerIndex!}
+          onChangeIndex={navigateToIndex}
+          onClose={closeViewer}
           onEditAsset={(asset) => {
-            feed.setViewerIndex(null);
+            closeViewer();
             draft.setRefImages([assetToRef(asset)]);
             draft.setPaintedMaskDataUrl(null);
             setDrawerOpen(true);
           }}
           onPaintMaskAsset={(asset) => {
-            feed.setViewerIndex(null);
+            closeViewer();
             draft.setRefImages([assetToRef(asset)]);
             draft.setPaintedMaskDataUrl(null);
             openMaskEditorFor(asset.url);
           }}
           onReuseParams={(asset) => {
             draft.applyAssetMetadata(asset);
-            feed.setViewerIndex(null);
+            closeViewer();
             setDrawerOpen(true);
           }}
           onUseSeed={(seedVal) => {
             draft.lockExactSeed(seedVal);
-            feed.setViewerIndex(null);
+            closeViewer();
             setDrawerOpen(true);
           }}
           onDownload={triggerAssetDownload}

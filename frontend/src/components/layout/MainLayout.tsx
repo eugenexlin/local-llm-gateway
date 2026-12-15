@@ -14,7 +14,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   const [firstRender, setFirstRender] = useState<boolean>(true);
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const location = useLocation();
-  const isFullBleed = location.pathname === "/images";
+  const isFullBleed = location.pathname.startsWith("/images");
 
   const handleMarginChange = useCallback((margin: string) => {
     setMainMargin(margin);
