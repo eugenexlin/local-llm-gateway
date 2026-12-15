@@ -131,26 +131,35 @@ export function useFlexJobStatus({
 
       const img = data.imageGeneration;
       if (img?.active && img.total_steps > 0 && img.current_step > 0) {
-        const samples = stepSamplesRef.current;
-        const last = samples[samples.length - 1];
-        if (!last || img.current_step < last.step) {
-          stepSamplesRef.current = [
-            { step: img.current_step, tsMs: Date.now() },
-          ];
-        } else if (img.current_step > last.step) {
-          const next = [
-            ...samples,
-            { step: img.current_step, tsMs: Date.now() },
-          ].slice(-MAX_STEP_SAMPLES);
-          stepSamplesRef.current = next;
+        // Prefer server-derived ETA (now that Flex CLI reports it directly);
+        // fall back to client-side step-sampling estimate when unavailable.
+        if (typeof img.estimated_remaining_sec === "number" && img.estimated_remaining_sec >= 0) {
+          setDenoiseEta((prev) => ({
+            etaSec: img.estimated_remaining_sec as number,
+            secPerStep: prev.secPerStep,
+          }));
+        } else {
+          const samples = stepSamplesRef.current;
+          const last = samples[samples.length - 1];
+          if (!last || img.current_step < last.step) {
+            stepSamplesRef.current = [
+              { step: img.current_step, tsMs: Date.now() },
+            ];
+          } else if (img.current_step > last.step) {
+            const next = [
+              ...samples,
+              { step: img.current_step, tsMs: Date.now() },
+            ].slice(-MAX_STEP_SAMPLES);
+            stepSamplesRef.current = next;
+          }
+          setDenoiseEta(
+            computeDenoiseEta(
+              stepSamplesRef.current,
+              img.current_step,
+              img.total_steps,
+            ),
+          );
         }
-        setDenoiseEta(
-          computeDenoiseEta(
-            stepSamplesRef.current,
-            img.current_step,
-            img.total_steps,
-          ),
-        );
       } else if (!img?.active) {
         if (stepSamplesRef.current.length > 0) {
           stepSamplesRef.current = [];

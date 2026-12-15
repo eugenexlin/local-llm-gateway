@@ -64,9 +64,26 @@ export interface FlexParkedKvCaches {
   models: FlexParkedModelKv[];
 }
 
+export interface FlexImageGenerationStage {
+  key: string;
+  label: string;
+  progress_percent: number;
+}
+
 export interface FlexImageGenerationProgress {
   active: boolean;
+  /** Current raw stage key (e.g. "denoise"); kept for backwards compatibility. */
   stage: string;
+  /** Human-friendly label for the currently-active stage (e.g. "Denoise"). */
+  stage_label?: string;
+  /** Per-stage completion, 0-100, relative to the current stage only. */
+  stage_progress_percent?: number;
+  /** Ordered list of all pipeline stages with their individual progress. */
+  stages?: FlexImageGenerationStage[];
+  /** Overall end-to-end progress across all pipeline stages, 0-100. */
+  progress_percent?: number;
+  /** Server-derived ETA in seconds, when available. */
+  estimated_remaining_sec?: number;
   current_step: number;
   total_steps: number;
   width: number;

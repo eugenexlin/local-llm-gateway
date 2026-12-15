@@ -44,6 +44,54 @@ function matchImageStageIndex(stage: string): number {
   return -1;
 }
 
+interface ImageStageChip {
+  key: string;
+  label: string;
+  progressPercent?: number;
+  isCurrent: boolean;
+  isDone: boolean;
+}
+
+/**
+ * Resolve the per-pipeline stage chips shown under the image generation banner.
+ * Prefers the server-supplied `stages[]` array (which includes labels +
+ * per-stage %). Falls back to the legacy IMAGE_STAGES heuristic derived from
+ * the current `stage` string when the new field is absent.
+ */
+function resolveImageStageChips(imgProg: {
+  stage?: string;
+  stage_label?: string;
+  stages?: { key: string; label: string; progress_percent: number }[];
+}): ImageStageChip[] {
+  if (Array.isArray(imgProg.stages) && imgProg.stages.length > 0) {
+    const activeKey = (imgProg.stage || "").toLowerCase();
+    return imgProg.stages.map((s, idx) => {
+      const key = (s.key || "").toLowerCase();
+      const isCurrent = key === activeKey
+        ? true
+        : idx === imgProg.stages!.length - 1 && !activeKey;
+      const isDone = typeof s.progress_percent === "number"
+        ? s.progress_percent >= 99.5
+        : false;
+      return {
+        key: s.key || `stage_${idx}`,
+        label: s.label || s.key || `Stage ${idx + 1}`,
+        progressPercent: s.progress_percent,
+        isCurrent,
+        isDone: !isCurrent && isDone,
+      };
+    });
+  }
+
+  const activeIdx = matchImageStageIndex(imgProg.stage || "");
+  return IMAGE_STAGES.map((st, idx) => ({
+    key: st.key,
+    label: imgProg.stage_label && idx === activeIdx ? imgProg.stage_label : st.label,
+    isCurrent: idx === activeIdx,
+    isDone: activeIdx > -1 && idx < activeIdx,
+  }));
+}
+
 function formatBytesToGb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0.00 GB";
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -322,11 +370,22 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
 
   // 4. Active Image Generation / Edit Pipeline
   if (isImageActive && imgProg) {
-    const activeStageIdx = matchImageStageIndex(imgProg.stage);
     const hasSteps = imgProg.total_steps > 0;
+    // Prefer the server-reported overall progress when available; otherwise
+    // fall back to the legacy current_step / total_steps ratio.
+    const serverPct =
+      typeof imgProg.progress_percent === "number"
+        ? Math.min(100, Math.max(0, imgProg.progress_percent))
+        : null;
     const stepPct = hasSteps
       ? Math.min(100, Math.max(0, (imgProg.current_step / imgProg.total_steps) * 100))
       : 0;
+    const primaryPct = serverPct ?? stepPct;
+    const hasPrimaryProgress = serverPct !== null || hasSteps;
+    const stageChips = resolveImageStageChips(imgProg);
+    const currentChip = stageChips.find((chip) => chip.isCurrent);
+    const stageLabel =
+      imgProg.stage_label || currentChip?.label || imgProg.stage || "image pipeline";
 
     return (
       <Paper
@@ -353,8 +412,8 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
             <ImageIcon sx={{ fontSize: 18, color: "secondary.main" }} />
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
               {hasSteps
-                ? `Denoising Step ${imgProg.current_step} / ${imgProg.total_steps}`
-                : `Running ${imgProg.stage || "image pipeline"}...`}
+                ? `${stageLabel} (Step ${imgProg.current_step} / ${imgProg.total_steps})`
+                : `${stageLabel}...`}
             </Typography>
             {imgProg.width > 0 && imgProg.height > 0 && (
               <Chip
@@ -369,25 +428,21 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
         </Box>
 
         <Box sx={{ display: "flex", gap: 0.75, flexWrap: "wrap", mb: 1 }}>
-          {IMAGE_STAGES.map((st, idx) => {
-            const isCurrent = idx === activeStageIdx;
-            const isDone = activeStageIdx > -1 && idx < activeStageIdx;
-            return (
-              <Chip
-                key={st.key}
-                size="small"
-                label={st.label}
-                color={isCurrent ? "secondary" : isDone ? "success" : "default"}
-                variant={isCurrent || isDone ? "filled" : "outlined"}
-                sx={{ height: 20, fontSize: "0.68rem" }}
-              />
-            );
-          })}
+          {stageChips.map((sc) => (
+            <Chip
+              key={sc.key}
+              size="small"
+              label={sc.label}
+              color={sc.isCurrent ? "secondary" : sc.isDone ? "success" : "default"}
+              variant={sc.isCurrent || sc.isDone ? "filled" : "outlined"}
+              sx={{ height: 20, fontSize: "0.68rem" }}
+            />
+          ))}
         </Box>
 
         <LinearProgress
-          variant={hasSteps ? "determinate" : "indeterminate"}
-          value={hasSteps ? stepPct : undefined}
+          variant={hasPrimaryProgress ? "determinate" : "indeterminate"}
+          value={hasPrimaryProgress ? primaryPct : undefined}
           color="secondary"
           sx={{ height: 8, borderRadius: 4, mb: 0.75 }}
         />
@@ -401,18 +456,28 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
           }}
         >
           <Typography variant="caption" color="text.secondary">
-            {hasSteps ? `${stepPct.toFixed(1)}% complete` : `Stage: ${imgProg.stage || "running"}`}
+            {serverPct !== null
+              ? `${primaryPct.toFixed(1)}% overall`
+              : hasSteps
+                ? `${stepPct.toFixed(1)}% complete`
+                : `Stage: ${imgProg.stage || "running"}`}
+            {typeof imgProg.stage_progress_percent === "number"
+              ? ` | ${stageLabel} ${Math.round(imgProg.stage_progress_percent)}%`
+              : ""}
           </Typography>
           <Typography
             variant="caption"
             color="text.secondary"
             sx={{ fontFamily: "monospace" }}
           >
-            {denoiseEtaSec !== null && denoiseEtaSec > 0
-              ? `ETA ~${formatDuration(denoiseEtaSec)}${denoiseSecPerStep ? ` (${denoiseSecPerStep.toFixed(2)}s/step)` : ""}`
-              : job
-                ? `Elapsed ${formatDuration(job.elapsed_sec)}`
-                : ""}
+            {typeof imgProg.estimated_remaining_sec === "number" &&
+            imgProg.estimated_remaining_sec > 0
+              ? `ETA ~${formatDuration(imgProg.estimated_remaining_sec)}`
+              : denoiseEtaSec !== null && denoiseEtaSec > 0
+                ? `ETA ~${formatDuration(denoiseEtaSec)}${denoiseSecPerStep ? ` (${denoiseSecPerStep.toFixed(2)}s/step)` : ""}`
+                : job
+                  ? `Elapsed ${formatDuration(job.elapsed_sec)}`
+                  : ""}
           </Typography>
         </Box>
       </Paper>
