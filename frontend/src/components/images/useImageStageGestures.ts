@@ -41,14 +41,14 @@ export interface UseImageStageGesturesOptions {
   setPan: (p: { x: number; y: number }) => void;
   setTrackX: (x: number) => void;
   setDismissY: (y: number) => void;
-  setAnimating: (v: boolean) => void;
   setChromeVisible: (toggle: (v: boolean) => boolean) => void;
   /** Measure the stage element's width in px. */
   getStageWidth: () => number;
-  /** Commit a slide to the next/previous image (delegates to usePhotoCarousel.go). */
+  /**
+   * Commit a navigation commit to the next/previous image. The compositor handles
+   * any visual transition via its decoupled layer queue.
+   */
   goTo: (direction: -1 | 1, animate?: boolean) => void;
-  /** Cancel a pending animation commit (called on gesture start). */
-  cancelPendingCommit: () => void;
   /** Called when a vertical swipe exceeds the dismiss threshold. */
   onDismiss: () => void;
   /** Called for a double-tap-to-zoom gesture. */
@@ -81,8 +81,6 @@ export function useImageStageGestures(
         touchRef.current.mode = "none";
         return;
       }
-      opts.cancelPendingCommit();
-      opts.setAnimating(false);
       const st = touchRef.current;
       st.moved = false;
 
@@ -158,18 +156,13 @@ export function useImageStageGestures(
         const stageW = opts.getStageWidth();
         const threshold = Math.min(85, stageW * 0.22);
         const triggered = Math.abs(trackX) > threshold || (velocity > 0.35 && Math.abs(trackX) > 24);
+        // Commit synchronously; the compositor handles any slide animation.
         if (triggered && trackX < 0 && opts.hasNext) opts.goTo(1);
         else if (triggered && trackX > 0 && opts.hasPrev) opts.goTo(-1);
-        else {
-          opts.setAnimating(true);
-          opts.setTrackX(0);
-        }
+        else opts.setTrackX(0);
       } else if (st.mode === "vertical") {
         if (opts.getDismissY() > 95) opts.onDismiss();
-        else {
-          opts.setAnimating(true);
-          opts.setDismissY(0);
-        }
+        else opts.setDismissY(0);
       } else if (!st.moved && st.mode !== "pinch") {
         const now = Date.now();
         // Ignore the first tap of a double-tap so the zoom gesture stays intact.

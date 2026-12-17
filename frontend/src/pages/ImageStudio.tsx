@@ -69,12 +69,21 @@ const ImageStudio: React.FC = () => {
 
   // ---- Router-driven viewer state ------------------------------------------
   // When route has :assetId param, sync feed.viewerIndex to match (or close).
+  // Also re-runs when the assets array changes (e.g. a generation prepends
+  // items while the viewer is open), keeping viewerIndex in lockstep with
+  // assetId rather than a stale numeric index.
+  const lastParamsRef = useRef(params.assetId);
   useEffect(() => {
     if (!params.assetId) return;
     const idx = feed.assets.findIndex((a) => a.assetId === params.assetId);
     if (idx >= 0) feed.setViewerIndex(idx);
-    else navigate("/images", { replace: true });
-  }, [params.assetId]);
+    // Only redirect home if the current route hasn't changed. Otherwise,
+    // an async delete inside the photo viewer might trigger this effect
+    // right before the router pushes the new navigation param, closing it prematurely.
+    else if (lastParamsRef.current === params.assetId) navigate("/images", { replace: true });
+    
+    lastParamsRef.current = params.assetId;
+  }, [params.assetId, feed.assets, navigate]);
 
   // Once we're back on /images without an assetId and the viewer is open
   // because of a previous history push, make sure it gets closed cleanly.
@@ -82,7 +91,7 @@ const ImageStudio: React.FC = () => {
     if (!params.assetId && feed.viewerIndex !== null) {
       feed.setViewerIndex(null);
     }
-  }, [params.assetId]);
+  }, [params.assetId, feed.viewerIndex]);
 
   // Close the viewer if assets are filtered out while the URL is still set.
   const activeAsset = params.assetId
@@ -494,6 +503,7 @@ const ImageStudio: React.FC = () => {
           }}
           onDownload={triggerAssetDownload}
           onDelete={(a) => void feed.deleteIds([a.assetId])}
+          onNavigateToId={(assetId) => navigate(`/images/view/${assetId}`, { replace: true })}
           onPurge={(a) => feed.setConfirmPurge({ kind: "ids", ids: [a.assetId] })}
           onRestore={(a) => void feed.restoreIds([a.assetId])}
         />

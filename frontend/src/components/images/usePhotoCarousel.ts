@@ -2,133 +2,123 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Horizontal gap (px) rendered between neighbour slides in the track. */
 export const SLIDE_GAP_PX = 24;
-/** Duration (ms) of the slide transition. */
-export const SLIDE_ANIM_MS = 220;
+
+/**
+ * Determines which neighbour the carousel should slide toward after removing
+ * the item at `currentIndex`. Returns -1 (prev), 1 (next), or null (none left).
+ */
+export function resolveAdjacentDirection(
+  currentIndex: number,
+  count: number,
+  lastDirection: -1 | 1,
+): -1 | 1 | null {
+  if (count <= 1) return null;
+  const preferred: -1 | 1 = lastDirection === -1 ? -1 : 1;
+  const opposite: -1 | 1 = preferred === -1 ? 1 : -1;
+  if (currentIndex + preferred >= 0 && currentIndex + preferred < count) return preferred;
+  if (currentIndex + opposite >= 0 && currentIndex + opposite < count) return opposite;
+  return null;
+}
 
 export interface UsePhotoCarouselOptions {
   /** Total number of assets the viewer is traversing. */
   count: number;
   /** Index driven by the router / parent. The single source of truth. */
   activeIndex: number;
-  /** Commit an index change to the parent. `animate` mirrors the gesture origin. */
+  /**
+   * Commit an index change to the parent. `animate` mirrors the gesture origin
+   * and is retained for API parity, but is unused here: all animation now lives
+   * in the decoupled overlay compositor.
+   */
   onChangeIndex: (index: number, animate?: boolean) => void;
 }
 
 export interface UsePhotoCarouselResult {
-  /** Index currently shown in the centre pane. Mirrors `activeIndex`, but can
-   * lead it by one commit while a slide animation resolves. */
+  /** Index currently shown in the centre pane. Mirrors `activeIndex`. */
   displayIndex: number;
   prevAssetExists: boolean;
   nextAssetExists: boolean;
-  /** Current horizontal offset of the track (px). Drives the CSS transform. */
+  /** Live horizontal drag offset (px) for the active track during a touch. */
   trackX: number;
-  /** True while a slide transition is running (enables the CSS transition). */
-  animating: boolean;
   setTrackX: (x: number) => void;
+  /**
+   * True while the active track is animating its snap-back after a gesture
+   * that did NOT commit navigation. Purely a visual flag — never gates state.
+   */
+  animating: boolean;
   setAnimating: (v: boolean) => void;
-  /** Reset every transient transform; called whenever `displayIndex` changes. */
+  /** Reset the transient drag transform. Called when the index changes. */
   resetTransforms: () => void;
-  /** Slide by `direction` (-1 | 1). `animate = false` performs an instant swap. */
+  /** Navigate by `direction` (-1 | 1). Updates source of truth synchronously. */
   go: (direction: -1 | 1, animate?: boolean) => void;
   goPrev: () => void;
   goNext: () => void;
-  /** Abort any pending commit (used when a gesture interrupts an animation). */
-  cancelPendingCommit: () => void;
+  /** Mutable ref tracking the last navigation direction (-1 = prev, 1 = next). */
+  lastDirection: { current: -1 | 1 };
 }
 
 /**
- * Owns the carousel's index mirror + slide-animation state machine.
+ * Owns the carousel's index mirror and the transient drag offset used while a
+ * touch is mid-drag.
  *
- * Extracted from PhotoViewerOverlay so the swipe/commit animation logic can be
- * reasoned about (and, later, fixed for the commit-frame flash) independently of
- * the Dialog chrome, keyboard bindings, and pointer-gesture state machine.
+ * Fork A: there are no commit timers or display-index mirrors. Navigation
+ * commits to the source of truth synchronously via `onChangeIndex`; any visual
+ * slide is handled by the decoupled overlay compositor. This makes rapid
+ * navigation flicks and deletes race-free.
  */
 export function usePhotoCarousel({
   count,
   activeIndex,
   onChangeIndex,
 }: UsePhotoCarouselOptions): UsePhotoCarouselResult {
-  // Internal display mirror decouples this component from the async router
-  // commit: during a swipe we commit locally first, then surface the URL change.
-  const [displayIndex, setDisplayIndex] = useState(activeIndex);
   const [trackX, setTrackX] = useState(0);
   const [animating, setAnimating] = useState(false);
+  const lastDirectionRef = useRef<-1 | 1>(1);
 
-  const commitTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
-  }, []);
-
-  const cancelPendingCommit = useCallback(() => {
-    if (commitTimerRef.current !== null) {
-      window.clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = null;
-    }
-  }, []);
+  // The displayed index always mirrors the source of truth — no lagging mirror.
+  useEffect(() => {
+    setTrackX(0);
+  }, [activeIndex]);
 
   const resetTransforms = useCallback(() => {
     setTrackX(0);
-    setAnimating(false);
   }, []);
 
-  // Re-sync when an external commit (e.g. router navigation, gallery click)
-  // changes the source index while this component is mounted.
-  useEffect(() => {
-    setDisplayIndex(activeIndex);
-  }, [activeIndex]);
+  /** No-op kept for backward-compat with the gesture hook. */
+  const cancelPendingCommit = useCallback(() => {}, []);
 
   const go = useCallback(
-    (direction: -1 | 1, animate: boolean = true) => {
-      const targetIndex = displayIndex + direction;
+    (direction: -1 | 1, _animate: boolean = true) => {
+      const targetIndex = activeIndex + direction;
       if (targetIndex < 0 || targetIndex >= count) return;
-      cancelPendingCommit();
-
-      if (!animate) {
-        setAnimating(false);
-        setTrackX(0);
-        setDisplayIndex(targetIndex);
-        onChangeIndex(targetIndex, false);
-        return;
-      }
-
-      const stageW =
-        typeof window !== "undefined" ? window.innerWidth : 0;
-      const targetX =
-        direction === 1 ? -(stageW + SLIDE_GAP_PX) : stageW + SLIDE_GAP_PX;
-      setAnimating(true);
-      setTrackX(targetX);
-
-      commitTimerRef.current = window.setTimeout(() => {
-        commitTimerRef.current = null;
-        setAnimating(false);
-        setTrackX(0);
-        setDisplayIndex(targetIndex);
-        onChangeIndex(targetIndex, true);
-      }, SLIDE_ANIM_MS);
+      lastDirectionRef.current = direction;
+      setTrackX(0);
+      onChangeIndex(targetIndex, true);
     },
-    [count, displayIndex, cancelPendingCommit, onChangeIndex],
+    [count, activeIndex, onChangeIndex],
   );
 
   const goPrev = useCallback(() => {
-    if (displayIndex > 0) go(-1, false);
-  }, [displayIndex, go]);
+    if (activeIndex > 0) go(-1, false);
+  }, [activeIndex, go]);
 
   const goNext = useCallback(() => {
-    if (displayIndex < count - 1) go(1, false);
-  }, [count, displayIndex, go]);
+    if (activeIndex < count - 1) go(1, false);
+  }, [count, activeIndex, go]);
 
   return {
-    displayIndex,
-    prevAssetExists: displayIndex > 0,
-    nextAssetExists: displayIndex < count - 1,
+    displayIndex: activeIndex,
+    prevAssetExists: activeIndex > 0,
+    nextAssetExists: activeIndex < count - 1,
     trackX,
-    animating,
     setTrackX,
+    animating,
     setAnimating,
     resetTransforms,
     go,
     goPrev,
     goNext,
     cancelPendingCommit,
+    lastDirection: lastDirectionRef,
   };
 }
