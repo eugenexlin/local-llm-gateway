@@ -679,6 +679,37 @@ export async function cancelFlexJobForUser(options: {
   }
 }
 
+export function startFlexModelSwitch(
+  id: string,
+  targetModel: string,
+): {
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+} | null {
+  if (!trackedInstances.has(id)) return null;
+
+  // The upstream switch can remain pending while weights are loaded. Start it
+  // in the background and let telemetry polling report progress to the UI.
+  void switchFlexModel(id, targetModel)
+    .then((result) => {
+      if (result && !result.ok) {
+        console.error(
+          `[FLEX MODEL SWITCH] background switch failed status=${result.status}: ${JSON.stringify(result.data)}`,
+        );
+      }
+    })
+    .catch((error: unknown) => {
+      console.error("[FLEX MODEL SWITCH] background switch failed:", error);
+    });
+
+  return {
+    ok: true,
+    status: 202,
+    data: { status: "accepted", target_model: targetModel },
+  };
+}
+
 export async function switchFlexModel(
   id: string,
   targetModel: string,

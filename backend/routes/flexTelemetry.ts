@@ -10,7 +10,7 @@ import {
   getScannedEndpointCount,
   purgeFlexCache,
   refreshFlexDiscovery,
-  switchFlexModel,
+  startFlexModelSwitch,
 } from "../utils/flexTelemetry";
 
 const router = express.Router();
@@ -169,7 +169,7 @@ router.post(
           .json({ error: "Both 'id' and 'model' are required" });
       }
 
-      const result = await switchFlexModel(id, model);
+      const result = startFlexModelSwitch(id, model);
       if (!result) {
         return res
           .status(404)

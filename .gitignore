@@ -15,6 +15,9 @@ bun.lockb
 .env.test.local
 .env.production.local
 
+# denpa
+.denpa
+
 # Build outputs
 dist/
 build/

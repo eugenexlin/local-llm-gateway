@@ -707,23 +707,28 @@ const FlexTelemetry: React.FC = () => {
   };
 
   const handleConfirmSwitchModel = async () => {
-    if (!selectedId || !switchTargetModel) return;
+    if (!selectedId || !switchTargetModel || switchingModel) return;
+    const instanceId = selectedId;
+    const targetModel = switchTargetModel;
     setSwitchingModel(true);
     setSwitchResult(null);
+    // The confirmation dialog is only for approval. The swap runs in the
+    // background and its progress is already exposed by the telemetry banner.
+    setSwitchTargetModel(null);
     try {
       const res = await fetch("/api/flex-telemetry/switch-model", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: selectedId, model: switchTargetModel }),
+        body: JSON.stringify({ id: instanceId, model: targetModel }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSwitchResult({
           success: true,
-          message: `Loaded model ${data.active_model || switchTargetModel}.`,
+          message: `Hot-swap started for ${targetModel}. Follow progress in telemetry.`,
         });
-        await fetchLatestAndDelta(selectedId, true);
+        await fetchLatestAndDelta(instanceId, true);
       } else {
         const errMsg =
           data?.error?.message ||
@@ -742,7 +747,6 @@ const FlexTelemetry: React.FC = () => {
   };
 
   const handleCloseSwitchDialog = () => {
-    if (switchingModel) return;
     setSwitchTargetModel(null);
     setSwitchResult(null);
   };
@@ -1007,6 +1011,16 @@ const FlexTelemetry: React.FC = () => {
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
+        </Alert>
+      )}
+
+      {switchResult && (
+        <Alert
+          severity={switchResult.success ? "info" : "error"}
+          onClose={() => setSwitchResult(null)}
+          sx={{ mb: 2 }}
+        >
+          {switchResult.message}
         </Alert>
       )}
 
@@ -2870,7 +2884,7 @@ const FlexTelemetry: React.FC = () => {
                                 size="small"
                                 variant="outlined"
                                 startIcon={<SwapHorizIcon fontSize="small" />}
-                                disabled={snapshot.hot_swap?.in_progress}
+                                disabled={snapshot.hot_swap?.in_progress || switchingModel}
                                 onClick={() => {
                                   setSwitchResult(null);
                                   setSwitchTargetModel(m.id);
@@ -2912,32 +2926,18 @@ const FlexTelemetry: React.FC = () => {
             <strong>{switchTargetModel}</strong>? Active LLM KV caches will be
             parked in Host RAM / SSD while the target model loads.
           </DialogContentText>
-          {switchResult && (
-            <Alert
-              severity={switchResult.success ? "success" : "error"}
-              sx={{ mt: 1 }}
-            >
-              {switchResult.message}
-            </Alert>
-          )}
         </DialogContent>
         <DialogActions sx={{ px: 2, pb: 2 }}>
+          <Button onClick={handleCloseSwitchDialog} variant="outlined">
+            Cancel
+          </Button>
           <Button
-            onClick={handleCloseSwitchDialog}
-            variant="outlined"
+            onClick={handleConfirmSwitchModel}
+            variant="contained"
             disabled={switchingModel}
           >
-            {switchResult?.success ? "Close" : "Cancel"}
+            Confirm Swap
           </Button>
-          {!switchResult?.success && (
-            <Button
-              onClick={handleConfirmSwitchModel}
-              variant="contained"
-              disabled={switchingModel}
-            >
-              {switchingModel ? "Swapping..." : "Confirm Swap"}
-            </Button>
-          )}
         </DialogActions>
       </Dialog>
 
