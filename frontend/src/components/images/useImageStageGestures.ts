@@ -50,6 +50,8 @@ export interface UseImageStageGesturesOptions {
   getInfoOpen: () => boolean;
   getInfoScroll: () => number;
   setInfoScroll: (y: number) => void;
+  /** Enable position easing for a release snap, not during finger tracking. */
+  onInfoScrollSnap: () => void;
   /** Maximum vertical surface offset for the current picture/panel geometry. */
   getInfoMaxScroll: () => number;
   /** Surface offset that shows the default open panel. */
@@ -59,6 +61,7 @@ export interface UseImageStageGesturesOptions {
   /** Minimum visible panel height required to remain open. */
   getInfoCloseThreshold: () => number;
   isMobile: boolean;
+  infoClosing: boolean;
   hasPrev: boolean;
   hasNext: boolean;
   setZoom: (z: number) => void;
@@ -103,6 +106,10 @@ export function useImageStageGestures(
 
   const onTouchStart = useCallback(
     (e: React.TouchEvent) => {
+      if (opts.infoClosing) {
+        touchRef.current.mode = "none";
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target?.closest("button, a, [role='button'], [data-viewer-chrome]")) {
         touchRef.current.mode = "none";
@@ -151,6 +158,10 @@ export function useImageStageGestures(
 
   const onTouchMove = useCallback(
     (e: React.TouchEvent) => {
+      if (opts.infoClosing) {
+        touchRef.current.mode = "none";
+        return;
+      }
       const st = touchRef.current;
       if (
         !opts.isMobile &&
@@ -212,6 +223,10 @@ export function useImageStageGestures(
 
   const onTouchEnd = useCallback(
     () => {
+      if (opts.infoClosing) {
+        touchRef.current.mode = "none";
+        return;
+      }
       const st = touchRef.current;
       if (st.mode === "none") return;
       const elapsed = Math.max(1, Date.now() - st.startTime);
@@ -228,6 +243,10 @@ export function useImageStageGestures(
         else opts.setTrackX(0);
       } else if (st.mode === "vertical") {
         const deltaY = st.deltaY;
+        // Match the horizontal gesture's flick rule: a short, quick downward
+        // gesture can close, while a slower drag still uses the 33% threshold.
+        const fastDown =
+          opts.isMobile && deltaY > 24 && deltaY / elapsed > 0.35;
 
         if (opts.isMobile && st.infoGesture) {
           opts.setDismissY(0);
@@ -239,10 +258,17 @@ export function useImageStageGestures(
               st.startInfoScroll - deltaY,
             );
             const closeThreshold = opts.getInfoCloseThreshold();
-            if (visiblePanel < closeThreshold) {
+            if (fastDown || visiblePanel < closeThreshold) {
               opts.onCloseInfo();
+            } else if (st.startInfoScroll > opts.getInfoReveal() + 1) {
+              // This gesture started in the metadata scrolling range. A
+              // downward drag should reveal more photo without snapping back
+              // to the fully scrolled-up position unless it requests a close.
+              opts.setInfoScroll(st.infoScroll);
             } else {
-              // A failed close returns to the position where the gesture began.
+              // At the default reveal position, a failed close returns to the
+              // original 66% open position.
+              opts.onInfoScrollSnap();
               opts.setInfoScroll(st.startInfoScroll);
             }
           } else {
@@ -261,6 +287,7 @@ export function useImageStageGestures(
                 Math.max(st.infoScroll, reveal),
               ),
             );
+            opts.onInfoScrollSnap();
             opts.setInfoScroll(nextScroll);
           } else {
             opts.onCloseInfo();
@@ -268,7 +295,7 @@ export function useImageStageGestures(
         } else if (opts.isMobile && deltaY < 0) {
           opts.setDismissY(0);
           opts.onOpenInfo();
-        } else if (deltaY > 95 || opts.getDismissY() > 95) {
+        } else if (fastDown || deltaY > 95 || opts.getDismissY() > 95) {
           opts.onDismiss();
         } else {
           opts.setDismissY(0);

@@ -38,6 +38,10 @@ export const ImageSlide: React.FC<{
 );
 
 export const MOBILE_INFO_REVEAL_RATIO = 0.66;
+export const MOBILE_INFO_CLOSE_DURATION_MS = 220;
+export const MOBILE_INFO_OPEN_DURATION_MS = 220;
+export const MOBILE_INFO_CARD_RADIUS_PX = 20;
+export const MOBILE_INFO_CARD_OVERLAP_PX = MOBILE_INFO_CARD_RADIUS_PX;
 /** Close below half of the target visible panel height (33% for a long panel). */
 export const MOBILE_INFO_CLOSE_RATIO = 0.5;
 
@@ -86,11 +90,19 @@ export const getMobileInfoMetrics = (
   const targetPanelHeight = stageHeight * MOBILE_INFO_REVEAL_RATIO;
   const maxScroll =
     panelHeight > 0
-      ? Math.max(0, safeImageBottom + panelHeight - stageHeight)
-      : stageHeight * MOBILE_INFO_REVEAL_RATIO;
+      ? Math.max(
+          0,
+          safeImageBottom - MOBILE_INFO_CARD_OVERLAP_PX + panelHeight - stageHeight,
+        )
+      : Math.max(0, stageHeight * MOBILE_INFO_REVEAL_RATIO - MOBILE_INFO_CARD_OVERLAP_PX);
   const reveal = Math.max(
     0,
-    Math.min(maxScroll, safeImageBottom - (stageHeight - targetPanelHeight)),
+    Math.min(
+      maxScroll,
+      safeImageBottom -
+        MOBILE_INFO_CARD_OVERLAP_PX -
+        (stageHeight - targetPanelHeight),
+    ),
   );
 
   return { imageBottom: safeImageBottom, targetPanelHeight, maxScroll, reveal };
@@ -108,7 +120,7 @@ export const getMobilePanelVisibility = (
   const safeImageBottom = Math.max(0, Math.min(stageHeight, imageBottom));
   const effectivePanelHeight =
     panelHeight > 0 ? panelHeight : stageHeight * MOBILE_INFO_REVEAL_RATIO;
-  const panelTop = safeImageBottom - scroll;
+  const panelTop = safeImageBottom - MOBILE_INFO_CARD_OVERLAP_PX - scroll;
   const visibleTop = Math.max(0, panelTop);
   const visibleBottom = Math.min(stageHeight, panelTop + effectivePanelHeight);
   return Math.max(0, visibleBottom - visibleTop);
@@ -118,6 +130,8 @@ interface MobilePhotoSlideProps {
   asset: GalleryAsset;
   style?: React.CSSProperties;
   infoOpen: boolean;
+  infoClosing?: boolean;
+  animateInfoScroll?: boolean;
   /** Controlled vertical offset for the active slide. Undefined uses a fresh reveal position. */
   controlledScroll?: number;
   viewportHeight: number;
@@ -139,6 +153,8 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
   asset,
   style,
   infoOpen,
+  infoClosing = false,
+  animateInfoScroll = false,
   controlledScroll,
   viewportHeight,
   viewportWidth,
@@ -189,7 +205,7 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
     return () => observer.disconnect();
   }, [asset.assetId, infoOpen, onPanelHeightChange, updatePanelHeight]);
 
-  const scroll = infoOpen ? controlledScroll ?? metrics.reveal : 0;
+  const scroll = infoOpen && !infoClosing ? controlledScroll ?? metrics.reveal : 0;
 
   return (
     <Box
@@ -205,6 +221,11 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
           width: "100%",
           height: infoOpen ? "auto" : "100%",
           transform: `translate3d(0, ${-scroll}px, 0)`,
+          transition: infoClosing
+            ? `transform ${MOBILE_INFO_CLOSE_DURATION_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
+            : animateInfoScroll
+              ? `transform ${MOBILE_INFO_OPEN_DURATION_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
+              : "none",
           willChange: "transform",
         }}
       >
@@ -228,17 +249,41 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
             ref={panelRef}
             data-viewer-info-panel="true"
             sx={{
+              position: "relative",
+              zIndex: 1,
               width: "100%",
               minHeight:
                 viewportHeight > 0
                   ? viewportHeight * MOBILE_INFO_REVEAL_RATIO
                   : "66dvh",
               bgcolor: "background.paper",
-              opacity: panelFadeIn ? 1 : 0,
+              borderRadius: `${MOBILE_INFO_CARD_RADIUS_PX}px ${MOBILE_INFO_CARD_RADIUS_PX}px 0 0`,
+              overflow: "hidden",
+              boxShadow: "0 -12px 32px rgba(0, 0, 0, 0.28)",
+              opacity: infoClosing ? 0 : panelFadeIn ? 1 : 0,
+              pointerEvents: infoClosing ? "none" : "auto",
               transition: "opacity 180ms ease",
             }}
-            style={{ marginTop: -Math.max(0, viewportHeight - imageBottom) }}
+            style={{
+              marginTop:
+                imageBottom - viewportHeight - MOBILE_INFO_CARD_OVERLAP_PX,
+            }}
           >
+            <Box
+              aria-hidden="true"
+              sx={{
+                position: "absolute",
+                top: 6,
+                left: "50%",
+                transform: "translateX(-50%)",
+                width: 36,
+                height: 4,
+                borderRadius: "999px",
+                bgcolor: "text.secondary",
+                opacity: 0.55,
+                pointerEvents: "none",
+              }}
+            />
             <PhotoInfoPanel
               open
               asset={asset}

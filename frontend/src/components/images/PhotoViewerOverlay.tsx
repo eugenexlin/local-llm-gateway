@@ -18,6 +18,7 @@ import {
   getMobilePanelVisibility,
   ImageSlide,
   MobilePhotoSlide,
+  MOBILE_INFO_CLOSE_DURATION_MS,
   MOBILE_INFO_CLOSE_RATIO,
 } from "./PhotoSlide";
 import PhotoViewerTopBar from "./PhotoViewerTopBar";
@@ -81,7 +82,7 @@ export interface PhotoViewerOverlayProps {
   onReuseParams: (asset: GalleryAsset) => void;
   onUseSeed: (seed: number) => void;
   onDownload: (asset: GalleryAsset) => void;
-  onDelete: (asset: GalleryAsset) => void;
+  onDelete: (asset: GalleryAsset, targetAsset?: GalleryAsset) => void;
   onPurge: (asset: GalleryAsset) => void;
   onRestore: (asset: GalleryAsset) => void;
   onNavigateToId?: (assetId: string) => void;
@@ -167,9 +168,10 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       compositor.pushGhost(delAsset, -dir * (stageW + SLIDE_GAP_PX));
       compositor.pushEnter(targetAsset, dir * (stageW + SLIDE_GAP_PX));
 
-      // Update source of truth immediately.
-      onDelete(delAsset);
+      // Navigate to the adjacent asset before removing the current one. The
+      // optional target also lets the parent keep its route/viewer index in sync.
       if (onNavigateToId) onNavigateToId(targetAsset.assetId);
+      onDelete(delAsset, targetAsset);
     },
     [assets, carousel, compositor, onDelete, onNavigateToId],
   );
@@ -179,9 +181,12 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // -----------------------------------------------------------------------
   const [chromeVisible, setChromeVisible] = useState(true);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [infoClosing, setInfoClosing] = useState(false);
   const [infoScroll, setInfoScroll] = useState(0);
+  const [infoScrollAnimating, setInfoScrollAnimating] = useState(false);
   const [infoPanelHeight, setInfoPanelHeight] = useState(0);
   const infoRevealOnAssetRef = useRef(false);
+  const infoCloseTimerRef = useRef<number | null>(null);
   const infoOpenRef = useRef(infoOpen);
   infoOpenRef.current = infoOpen;
   const [zoom, setZoom] = useState(1);
@@ -230,15 +235,45 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     },
     [getStageHeight, getInfoMetrics, infoPanelHeight],
   );
+  const clearInfoCloseTimer = useCallback(() => {
+    if (infoCloseTimerRef.current !== null) {
+      window.clearTimeout(infoCloseTimerRef.current);
+      infoCloseTimerRef.current = null;
+    }
+  }, []);
   const openInfo = useCallback(() => {
+    clearInfoCloseTimer();
+    setInfoScrollAnimating(true);
+    setInfoClosing(false);
     setInfoOpen(true);
     setInfoScroll(getInfoReveal());
-  }, [getInfoReveal]);
+  }, [clearInfoCloseTimer, getInfoReveal]);
   const closeInfo = useCallback(() => {
-    setInfoOpen(false);
-    setInfoScroll(0);
+    setInfoScrollAnimating(false);
     setDismissY(0);
-  }, []);
+    if (!isMobile || !infoOpenRef.current) {
+      clearInfoCloseTimer();
+      setInfoClosing(false);
+      setInfoOpen(false);
+      setInfoScroll(0);
+      return;
+    }
+    if (infoCloseTimerRef.current !== null) return;
+
+    // Keep the panel mounted while it fades and the shared surface eases
+    // back to the centered photo. The timer only completes the visual close.
+    setInfoClosing(true);
+    setInfoScroll(0);
+    infoCloseTimerRef.current = window.setTimeout(() => {
+      setInfoOpen(false);
+      setInfoClosing(false);
+      infoCloseTimerRef.current = null;
+    }, MOBILE_INFO_CLOSE_DURATION_MS);
+  }, [clearInfoCloseTimer, isMobile]);
+
+  useEffect(() => {
+    return () => clearInfoCloseTimer();
+  }, [clearInfoCloseTimer]);
   const handlePanelHeightChange = useCallback((height: number) => {
     setInfoPanelHeight(height);
   }, []);
@@ -313,11 +348,13 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     getInfoOpen: () => infoOpen,
     getInfoScroll: () => infoScroll,
     setInfoScroll,
+    onInfoScrollSnap: () => setInfoScrollAnimating(true),
     getInfoMaxScroll,
     getInfoReveal,
     getInfoCloseThreshold,
     getInfoPanelVisibility,
     isMobile,
+    infoClosing,
     hasPrev: prevAsset !== null,
     hasNext: nextAsset !== null,
     setZoom,
@@ -335,10 +372,16 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
 
   // Reset transforms when the displayed asset changes.
   useEffect(() => {
+    setInfoScrollAnimating(false);
     carousel.resetTransforms();
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setDismissY(0);
+
+    if (infoCloseTimerRef.current !== null) {
+      clearInfoCloseTimer();
+      setInfoClosing(false);
+    }
 
     if (infoOpenRef.current) {
       const reveal = getInfoReveal();
@@ -452,12 +495,17 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           touchAction: "none",
         }}
         onTouchStart={(e) => {
+          setInfoScrollAnimating(false);
           // A new gesture takes over immediately instead of waiting for old
           // swipe snapshots to finish and hide the base track.
           compositor.clearSwipe();
           gestures.onTouchStart(e);
         }}
-        onTouchMove={gestures.onTouchMove}
+        onTouchMove={(e) => {
+          gestures.onTouchMove(e);
+          // Finger tracking must remain direct; only release snaps ease.
+          setInfoScrollAnimating(false);
+        }}
         onTouchEnd={() => {
           lastTouchEndAtRef.current = Date.now();
           gestures.onTouchEnd();
@@ -496,6 +544,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 key={prevAsset.assetId}
                 asset={prevAsset}
                 infoOpen={infoOpen}
+                infoClosing={infoClosing}
+                animateInfoScroll={infoScrollAnimating}
                 viewportHeight={viewportHeight}
                 viewportWidth={viewportWidth}
                 onCloseInfo={closeInfo}
@@ -516,6 +566,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               key={asset.assetId}
               asset={asset}
               infoOpen={infoOpen}
+              infoClosing={infoClosing}
+              animateInfoScroll={infoScrollAnimating}
               controlledScroll={infoScroll}
               viewportHeight={viewportHeight}
               viewportWidth={viewportWidth}
@@ -583,6 +635,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 key={nextAsset.assetId}
                 asset={nextAsset}
                 infoOpen={infoOpen}
+                infoClosing={infoClosing}
+                animateInfoScroll={infoScrollAnimating}
                 viewportHeight={viewportHeight}
                 viewportWidth={viewportWidth}
                 onCloseInfo={closeInfo}
@@ -611,6 +665,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               <MobilePhotoSlide
                 asset={layer.asset}
                 infoOpen={infoOpen}
+                infoClosing={infoClosing}
+                animateInfoScroll={infoScrollAnimating}
                 controlledScroll={layer.id.startsWith("ghost-") ? layer.infoScroll ?? infoScroll : undefined}
                 viewportHeight={viewportHeight}
                 viewportWidth={viewportWidth}

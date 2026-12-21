@@ -76,23 +76,35 @@ const ImageStudio: React.FC = () => {
   // items while the viewer is open), keeping viewerIndex in lockstep with
   // assetId rather than a stale numeric index.
   const lastParamsRef = useRef(params.assetId);
+  const pendingViewerAssetRef = useRef<string | null>(null);
   useEffect(() => {
     if (!params.assetId) return;
     const idx = feed.assets.findIndex((a) => a.assetId === params.assetId);
-    if (idx >= 0) feed.setViewerIndex(idx);
-    // Only redirect home if the current route hasn't changed. Otherwise,
-    // an async delete inside the photo viewer might trigger this effect
-    // right before the router pushes the new navigation param, closing it prematurely.
-    else if (lastParamsRef.current === params.assetId) navigate("/images", { replace: true });
-    
+    if (idx >= 0) {
+      feed.setViewerIndex(idx);
+      if (
+        pendingViewerAssetRef.current === params.assetId ||
+        lastParamsRef.current !== params.assetId
+      ) {
+        pendingViewerAssetRef.current = null;
+      }
+    } else if (pendingViewerAssetRef.current) {
+      // The old asset was removed for an animated delete, but its adjacent-asset
+      // navigation has not committed yet. Keep the viewer mounted during that gap.
+      return;
+    } else if (lastParamsRef.current === params.assetId) {
+      navigate("/images", { replace: true });
+    }
+
     lastParamsRef.current = params.assetId;
   }, [params.assetId, feed.assets, navigate]);
 
   // Once we're back on /images without an assetId and the viewer is open
   // because of a previous history push, make sure it gets closed cleanly.
   useEffect(() => {
-    if (!params.assetId && feed.viewerIndex !== null) {
-      feed.setViewerIndex(null);
+    if (!params.assetId) {
+      pendingViewerAssetRef.current = null;
+      if (feed.viewerIndex !== null) feed.setViewerIndex(null);
     }
   }, [params.assetId, feed.viewerIndex]);
 
@@ -101,7 +113,7 @@ const ImageStudio: React.FC = () => {
     ? feed.assets.find((a) => a.assetId === params.assetId)
     : null;
   useEffect(() => {
-    if (activeAsset) return;
+    if (activeAsset || pendingViewerAssetRef.current) return;
     if (!params.assetId || !didMountOnceRef.current) return;
     navigate("/images", { replace: true });
   }, [activeAsset, params.assetId, navigate]);
@@ -324,6 +336,30 @@ const ImageStudio: React.FC = () => {
     [navigate, feed.assets],
   );
 
+  const handleViewerDelete = useCallback(
+    (assetToDelete: GalleryAsset, targetAsset?: GalleryAsset) => {
+      pendingViewerAssetRef.current = targetAsset?.assetId ?? null;
+      if (targetAsset) {
+        navigate(`/images/view/${targetAsset.assetId}`, { replace: true });
+      }
+
+      void feed.deleteIds([assetToDelete.assetId]);
+
+      if (targetAsset) {
+        // deleteIds clamps the old numeric index. Restore the selected adjacent
+        // asset immediately so the base slide cannot briefly show the wrong photo.
+        const remaining = feed.assets.filter(
+          (asset) => asset.assetId !== assetToDelete.assetId,
+        );
+        const targetIndex = remaining.findIndex(
+          (asset) => asset.assetId === targetAsset.assetId,
+        );
+        if (targetIndex >= 0) feed.setViewerIndex(targetIndex);
+      }
+    },
+    [feed, navigate],
+  );
+
   const isViewing = feed.viewerIndex !== null && feed.assets[feed.viewerIndex] != null;
 
   return (
@@ -505,8 +541,7 @@ const ImageStudio: React.FC = () => {
             setDrawerOpen(true);
           }}
           onDownload={triggerAssetDownload}
-          onDelete={(a) => void feed.deleteIds([a.assetId])}
-          onNavigateToId={(assetId) => navigate(`/images/view/${assetId}`, { replace: true })}
+          onDelete={handleViewerDelete}
           onPurge={(a) => feed.setConfirmPurge({ kind: "ids", ids: [a.assetId] })}
           onRestore={(a) => void feed.restoreIds([a.assetId])}
         />
