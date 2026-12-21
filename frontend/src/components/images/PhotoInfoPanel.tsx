@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   Divider,
-  Drawer,
   IconButton,
   Tooltip,
   Typography,
@@ -101,7 +100,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
       sx={{
         display: "flex",
         flexDirection: "column",
-        height: "100%",
+        height: isMobile ? "auto" : "100%",
         bgcolor: "background.paper",
         color: "text.primary",
       }}
@@ -128,7 +127,17 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
       </Box>
 
       {/* Scrollable Metadata */}
-      <Box sx={{ flex: 1, overflowY: "auto", px: 2, py: 2, display: "flex", flexDirection: "column", gap: 2 }}>
+      <Box
+        sx={{
+          flex: isMobile ? "none" : 1,
+          overflowY: isMobile ? "visible" : "auto",
+          px: 2,
+          py: 2,
+          display: "flex",
+          flexDirection: "column",
+          gap: 2,
+        }}
+      >
         {prompt && (
           <Box>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 0.5 }}>
@@ -281,25 +290,24 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
   );
 
   if (isMobile) {
+    if (!open) return null;
     return (
-      <Drawer
-        anchor="bottom"
-        open={open}
-        onClose={onClose}
-        sx={{ zIndex: 1550 }}
-        slotProps={{
-          paper: {
-            sx: {
-              maxHeight: "72dvh",
-              borderTopLeftRadius: 16,
-              borderTopRightRadius: 16,
-              overflow: "hidden",
-            },
-          },
+      <Box
+        data-viewer-info-panel="true"
+        sx={{
+          width: "100%",
+          height: "auto",
+          flexShrink: 0,
+          borderTop: "1px solid",
+          borderColor: "divider",
+          overflow: "visible",
+          touchAction: "none",
+          overscrollBehavior: "contain",
+          bgcolor: "background.paper",
         }}
       >
         {panelBody}
-      </Drawer>
+      </Box>
     );
   }
 

@@ -12,6 +12,14 @@ import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import type { GalleryAsset } from "../../hooks/useImageApi";
 import { sharedGlassStyle } from "../../utils/styles";
 import PhotoInfoPanel from "./PhotoInfoPanel";
+import {
+  getFittedImageBottom,
+  getMobileInfoMetrics,
+  getMobilePanelVisibility,
+  ImageSlide,
+  MobilePhotoSlide,
+  MOBILE_INFO_CLOSE_RATIO,
+} from "./PhotoSlide";
 import PhotoViewerTopBar from "./PhotoViewerTopBar";
 
 import {
@@ -24,50 +32,12 @@ import { useOverlayCompositor, type OverlayLayer } from "./useOverlayCompositor"
 
 const SLIDE_DURATION_MS = 250;
 
-// ---------------------------------------------------------------------------
-// Image stage (extracted for the overlay compositor's layers)
-// ---------------------------------------------------------------------------
-
-interface ImageSlideProps {
-  asset: GalleryAsset;
-  style: React.CSSProperties;
-}
-
-/** Static image element used by both the main slide and the overlay layers. */
-const ImageSlide: React.FC<ImageSlideProps> = ({ asset, style }) => (
-  <Box
-    sx={{
-      position: "absolute",
-      inset: 0,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      pointerEvents: "none",
-      willChange: "transform, opacity",
-      ...style,
-    }}
-  >
-    <img
-      src={asset.url}
-      alt=""
-      draggable={false}
-      decoding="async"
-      loading="eager"
-      style={{
-        maxWidth: "100%",
-        maxHeight: "100%",
-        objectFit: "contain",
-        display: "block",
-      }}
-    />
-  </Box>
-);
-
 /** A single overlay layer that animates to `toX` and self-reaps. */
 const OverlayLayerItem: React.FC<{
   layer: OverlayLayer;
   onReap: (id: string) => void;
-}> = ({ layer, onReap }) => {
+  children: React.ReactNode;
+}> = ({ layer, onReap, children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -92,10 +62,7 @@ const OverlayLayerItem: React.FC<{
       }}
       onTransitionEnd={() => onReap(layer.id)}
     >
-      <ImageSlide
-        asset={layer.asset}
-        style={{ transform: layer.fade ? undefined : undefined }}
-      />
+      {children}
     </Box>
   );
 };
@@ -153,6 +120,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // Decoupled animation overlay compositor. The source of truth updates
   // synchronously; layers snapshot what is leaving/entering and clean up.
   const compositor = useOverlayCompositor({ durationMs: SLIDE_DURATION_MS });
+  const swipeAnimating = compositor.layers.some((layer) => layer.swipe);
 
   const currentIndexRef = useRef(currentIndex);
   currentIndexRef.current = currentIndex;
@@ -196,8 +164,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
         typeof window !== "undefined" ? (stageRef.current?.clientWidth ?? window.innerWidth) : 0;
 
       // The deleted asset fades out; the next asset slides in from `dir`'s side.
-      compositor.pushGhost(delAsset, -dir * (stageW + SLIDE_GAP_PX), false);
-      compositor.pushEnter(targetAsset, dir * (stageW + SLIDE_GAP_PX), false);
+      compositor.pushGhost(delAsset, -dir * (stageW + SLIDE_GAP_PX));
+      compositor.pushEnter(targetAsset, dir * (stageW + SLIDE_GAP_PX));
 
       // Update source of truth immediately.
       onDelete(delAsset);
@@ -211,10 +179,69 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // -----------------------------------------------------------------------
   const [chromeVisible, setChromeVisible] = useState(true);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [infoScroll, setInfoScroll] = useState(0);
+  const [infoPanelHeight, setInfoPanelHeight] = useState(0);
+  const infoRevealOnAssetRef = useRef(false);
+  const infoOpenRef = useRef(infoOpen);
+  infoOpenRef.current = infoOpen;
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dismissY, setDismissY] = useState(0);
   const didDragRef = useRef(false);
+  const lastTouchEndAtRef = useRef(0);
+
+  const getStageHeight = useCallback(
+    () => stageRef.current?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0),
+    [],
+  );
+  const getStageWidth = useCallback(
+    () => stageRef.current?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0),
+    [],
+  );
+  const getInfoMetrics = useCallback(() => {
+    const stageHeight = getStageHeight();
+    const imageBottom = asset
+      ? getFittedImageBottom(asset, getStageWidth(), stageHeight)
+      : stageHeight;
+    return getMobileInfoMetrics(stageHeight, imageBottom, infoPanelHeight);
+  }, [getStageHeight, getStageWidth, asset, infoPanelHeight]);
+  const getInfoMaxScroll = useCallback(
+    () => getInfoMetrics().maxScroll,
+    [getInfoMetrics],
+  );
+  const getInfoReveal = useCallback(
+    () => getInfoMetrics().reveal,
+    [getInfoMetrics],
+  );
+  const getInfoCloseThreshold = useCallback(
+    () => getInfoMetrics().targetPanelHeight * MOBILE_INFO_CLOSE_RATIO,
+    [getInfoMetrics],
+  );
+  const getInfoPanelVisibility = useCallback(
+    (scroll: number) => {
+      const stageHeight = getStageHeight();
+      const metrics = getInfoMetrics();
+      return getMobilePanelVisibility(
+        stageHeight,
+        metrics.imageBottom,
+        infoPanelHeight,
+        scroll,
+      );
+    },
+    [getStageHeight, getInfoMetrics, infoPanelHeight],
+  );
+  const openInfo = useCallback(() => {
+    setInfoOpen(true);
+    setInfoScroll(getInfoReveal());
+  }, [getInfoReveal]);
+  const closeInfo = useCallback(() => {
+    setInfoOpen(false);
+    setInfoScroll(0);
+    setDismissY(0);
+  }, []);
+  const handlePanelHeightChange = useCallback((height: number) => {
+    setInfoPanelHeight(height);
+  }, []);
 
   useEffect(() => {
     if (!asset) return;
@@ -222,14 +249,15 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
-        if (infoOpen) setInfoOpen(false);
+        if (infoOpen) closeInfo();
         else onClose();
       } else if (e.key === "ArrowLeft") {
         carousel.goPrev();
       } else if (e.key === "ArrowRight") {
         carousel.goNext();
       } else if (e.key.toLowerCase() === "i") {
-        setInfoOpen((v) => !v);
+        if (infoOpen) closeInfo();
+        else openInfo();
       } else if (e.key.toLowerCase() === "d") {
         onDownload(asset);
       } else if (
@@ -241,7 +269,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [asset, infoOpen, onClose, handleAnimatedDelete, onDownload, carousel.goPrev, carousel.goNext]);
+  }, [asset, infoOpen, onClose, handleAnimatedDelete, onDownload, carousel.goPrev, carousel.goNext, closeInfo, openInfo]);
 
   // -----------------------------------------------------------------------
   // Gestures
@@ -257,16 +285,24 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   }, [zoom]);
 
   const handleCommitNav = useCallback(
-    (dir: -1 | 1) => {
-      // Push an enter-layer for the arriving asset, then commit navigation.
+    (dir: -1 | 1, dragX = 0) => {
+      // Continue a swipe from its released frame. The outgoing and incoming
+      // snapshots start where the drag left them; the index still commits now.
       const stageW =
         typeof window !== "undefined" ? (stageRef.current?.clientWidth ?? window.innerWidth) : 0;
+      const currentAsset = assets[currentIndex];
       const targetAsset = assets[currentIndex + dir];
-      if (!targetAsset) return;
-      compositor.pushEnter(targetAsset, dir * (stageW + SLIDE_GAP_PX), false);
+      if (!currentAsset || !targetAsset) return;
+      const distance = stageW + SLIDE_GAP_PX;
+      if (dragX !== 0) {
+        compositor.pushGhost(currentAsset, -dir * distance, dragX, true, infoScroll);
+        compositor.pushEnter(targetAsset, dragX + dir * distance, true);
+      } else {
+        compositor.pushEnter(targetAsset, dir * distance);
+      }
       carousel.go(dir, true);
     },
-    [assets, currentIndex, carousel, compositor],
+    [assets, currentIndex, carousel, compositor, infoScroll],
   );
 
   const gestures = useImageStageGestures({
@@ -274,6 +310,14 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     getPan: () => pan,
     getTrackX: () => carousel.trackX,
     getDismissY: () => dismissY,
+    getInfoOpen: () => infoOpen,
+    getInfoScroll: () => infoScroll,
+    setInfoScroll,
+    getInfoMaxScroll,
+    getInfoReveal,
+    getInfoCloseThreshold,
+    getInfoPanelVisibility,
+    isMobile,
     hasPrev: prevAsset !== null,
     hasNext: nextAsset !== null,
     setZoom,
@@ -281,9 +325,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     setTrackX: carousel.setTrackX,
     setDismissY,
     setChromeVisible,
-    getStageWidth: () => stageRef.current?.clientWidth || window.innerWidth,
+    getStageWidth,
     goTo: handleCommitNav,
     onDismiss: onClose,
+    onOpenInfo: openInfo,
+    onCloseInfo: closeInfo,
     onToggleZoom: toggleDoubleZoom,
   });
 
@@ -293,8 +339,30 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setDismissY(0);
+
+    if (infoOpenRef.current) {
+      const reveal = getInfoReveal();
+      infoRevealOnAssetRef.current = true;
+      setInfoScroll(reveal);
+    } else {
+      infoRevealOnAssetRef.current = false;
+      setInfoScroll(0);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayIndex]);
+
+  // Keep the shared surface within its measured scroll range. A newly mounted
+  // asset starts at a fresh reveal position rather than inheriting old scroll.
+  useEffect(() => {
+    if (!infoOpen) return;
+    if (infoRevealOnAssetRef.current && infoPanelHeight > 0) {
+      setInfoScroll(getInfoReveal());
+      infoRevealOnAssetRef.current = false;
+      return;
+    }
+    const maxScroll = getInfoMaxScroll();
+    setInfoScroll((current) => Math.min(current, maxScroll));
+  }, [getInfoReveal, getInfoMaxScroll, infoOpen, infoPanelHeight]);
 
   const handleImageMouseDown = useCallback(
     (e: React.MouseEvent) => {
@@ -328,6 +396,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     asset.metadata.prompt.trim()
       ? asset.metadata.prompt.trim()
       : null;
+  const viewportHeight =
+    stageRef.current?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0);
+  const viewportWidth = getStageWidth();
 
   return (
     <Dialog
@@ -336,7 +407,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       hideBackdrop
       onClose={(_e, reason) => {
         if (reason === "escapeKeyDown" && infoOpen) {
-          setInfoOpen(false);
+          closeInfo();
           return;
         }
         onClose();
@@ -375,15 +446,33 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           position: "relative",
           flex: 1,
           minWidth: 0,
+          minHeight: 0,
           height: "100%",
           overflow: "hidden",
           touchAction: "none",
         }}
-        onTouchStart={gestures.onTouchStart}
+        onTouchStart={(e) => {
+          // A new gesture takes over immediately instead of waiting for old
+          // swipe snapshots to finish and hide the base track.
+          compositor.clearSwipe();
+          gestures.onTouchStart(e);
+        }}
         onTouchMove={gestures.onTouchMove}
-        onTouchEnd={gestures.onTouchEnd}
+        onTouchEnd={() => {
+          lastTouchEndAtRef.current = Date.now();
+          gestures.onTouchEnd();
+        }}
         onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
+          if (didDragRef.current) {
+            didDragRef.current = false;
+            return;
+          }
+          // Touch taps are handled by the gesture hook; suppress their
+          // compatibility click so the chrome is not toggled twice.
+          if (Date.now() - lastTouchEndAtRef.current < 500) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest("button, a, [role='button'], [data-viewer-chrome], [data-viewer-info-panel]")) return;
+          setChromeVisible((v) => !v);
         }}
       >
         {/* =============================================================== */}
@@ -395,59 +484,118 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             width: "100%",
             height: "100%",
             transform: `translate3d(${carousel.trackX}px, 0, 0)`,
+            visibility: swipeAnimating ? "hidden" : "visible",
             transition: carousel.animating
               ? "transform 220ms cubic-bezier(0.2, 0.85, 0.2, 1)"
               : "none",
           }}
         >
-          {prevAsset && (
-            <ImageSlide
-              asset={prevAsset}
-              style={{ transform: `translate3d(calc(-100% - 24px), 0, 0)` }}
-            />
-          )}
+          {prevAsset &&
+            (isMobile ? (
+              <MobilePhotoSlide
+                key={prevAsset.assetId}
+                asset={prevAsset}
+                infoOpen={infoOpen}
+                viewportHeight={viewportHeight}
+                viewportWidth={viewportWidth}
+                onCloseInfo={closeInfo}
+                onReuseParams={onReuseParams}
+                onUseSeed={onUseSeed}
+                style={{ transform: `translate3d(calc(-100% - 24px), 0, 0)` }}
+              />
+            ) : (
+              <ImageSlide
+                asset={prevAsset}
+                style={{ transform: `translate3d(calc(-100% - 24px), 0, 0)` }}
+              />
+            ))}
 
           {/* Active slide */}
-          <Box
-            sx={{
-              position: "absolute",
-              inset: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <img
-              src={asset.url}
-              alt={promptText ?? "Image preview"}
-              draggable={false}
-              onDoubleClick={toggleDoubleZoom}
-              onMouseDown={handleImageMouseDown}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!isMobile && !didDragRef.current)
-                  setChromeVisible((v) => !v);
-              }}
-              style={{
-                maxWidth: "100%",
-                maxHeight: "100%",
-                objectFit: "contain",
-                display: "block",
-                cursor: zoom > 1.05 ? "grab" : "zoom-in",
-                transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
-                transition: carousel.animating
-                  ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
-                  : "none",
-              }}
+          {isMobile ? (
+            <MobilePhotoSlide
+              key={asset.assetId}
+              asset={asset}
+              infoOpen={infoOpen}
+              controlledScroll={infoScroll}
+              viewportHeight={viewportHeight}
+              viewportWidth={viewportWidth}
+              onPanelHeightChange={handlePanelHeightChange}
+              onCloseInfo={closeInfo}
+              onReuseParams={onReuseParams}
+              onUseSeed={onUseSeed}
+              imageContent={
+                <img
+                  src={asset.url}
+                  alt={promptText ?? "Image preview"}
+                  data-viewer-image="true"
+                  draggable={false}
+                  onDoubleClick={isMobile ? undefined : toggleDoubleZoom}
+                  onMouseDown={handleImageMouseDown}
+                  style={{
+                    maxWidth: "100%",
+                    maxHeight: "100%",
+                    objectFit: "contain",
+                    display: "block",
+                    cursor: zoom > 1.05 ? "grab" : "zoom-in",
+                    transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
+                    transition: carousel.animating
+                      ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+                      : "none",
+                  }}
+                />
+              }
             />
-          </Box>
-
-          {nextAsset && (
-            <ImageSlide
-              asset={nextAsset}
-              style={{ transform: `translate3d(calc(100% + 24px), 0, 0)` }}
-            />
+          ) : (
+            <Box
+              sx={{
+                position: "absolute",
+                inset: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <img
+                src={asset.url}
+                  alt={promptText ?? "Image preview"}
+                  data-viewer-image="true"
+                  draggable={false}
+                  onDoubleClick={isMobile ? undefined : toggleDoubleZoom}
+                onMouseDown={handleImageMouseDown}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "100%",
+                  objectFit: "contain",
+                  display: "block",
+                  cursor: zoom > 1.05 ? "grab" : "zoom-in",
+                  transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
+                  transition: carousel.animating
+                    ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+                    : "none",
+                }}
+              />
+            </Box>
           )}
+
+          {nextAsset &&
+            (isMobile ? (
+              <MobilePhotoSlide
+                key={nextAsset.assetId}
+                asset={nextAsset}
+                infoOpen={infoOpen}
+                viewportHeight={viewportHeight}
+                viewportWidth={viewportWidth}
+                onCloseInfo={closeInfo}
+                onReuseParams={onReuseParams}
+                onUseSeed={onUseSeed}
+                style={{ transform: `translate3d(calc(100% + 24px), 0, 0)` }}
+              />
+            ) : (
+              <ImageSlide
+                asset={nextAsset}
+                style={{ transform: `translate3d(calc(100% + 24px), 0, 0)` }}
+              />
+            ))}
         </Box>
 
         {/* =============================================================== */}
@@ -458,7 +606,22 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             key={layer.id}
             layer={layer}
             onReap={compositor.reap}
-          />
+          >
+            {isMobile ? (
+              <MobilePhotoSlide
+                asset={layer.asset}
+                infoOpen={infoOpen}
+                controlledScroll={layer.id.startsWith("ghost-") ? layer.infoScroll ?? infoScroll : undefined}
+                viewportHeight={viewportHeight}
+                viewportWidth={viewportWidth}
+                onCloseInfo={closeInfo}
+                onReuseParams={onReuseParams}
+                onUseSeed={onUseSeed}
+              />
+            ) : (
+              <ImageSlide asset={layer.asset} />
+            )}
+          </OverlayLayerItem>
         ))}
 
         {/* Top Bar with Gradient Shadow Scrim */}
@@ -475,14 +638,14 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           onPaintMaskAsset={onPaintMaskAsset}
           onReuseParams={onReuseParams}
           onDownload={onDownload}
-          onToggleInfo={() => setInfoOpen((v) => !v)}
+          onToggleInfo={() => (infoOpen ? closeInfo() : openInfo())}
           onDelete={handleAnimatedDelete}
           onPurge={onPurge}
           onRestore={onRestore}
         />
 
-        {/* Desktop Frosted Glass Prev / Next Chevrons */}
-        {!isMobile && prevAsset && (
+        {/* Frosted Glass Prev / Next Chevrons */}
+        {prevAsset && (
           <IconButton
             onClick={(e) => {
               e.stopPropagation();
@@ -497,9 +660,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               top: "50%",
               transform: "translateY(-50%)",
               color: "#fff",
-              backgroundColor: "rgba(255, 255, 255, 0.12)",
+              background: "rgba(0, 0, 0, 0.5)",
               opacity: chromeVisible ? 1 : 0,
-              "&:hover": { backgroundColor: "rgba(255, 255, 255, 0.24)" },
+              visibility: chromeVisible ? "visible" : "hidden",
+              pointerEvents: chromeVisible ? "auto" : "none",
+              "&:hover": { background: "rgba(0, 0, 0, 0.65)" },
               transition: "opacity 160ms ease, background-color 140ms ease",
             }}
           >
@@ -507,7 +672,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           </IconButton>
         )}
 
-        {!isMobile && nextAsset && (
+        {nextAsset && (
           <IconButton
             onClick={(e) => {
               e.stopPropagation();
@@ -522,9 +687,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               top: "50%",
               transform: "translateY(-50%)",
               color: "#fff",
-              backgroundColor: "rgba(255, 255, 255, 0.12)",
+              background: "rgba(0, 0, 0, 0.5)",
               opacity: chromeVisible ? 1 : 0,
-              "&:hover": { backgroundColor: "rgba(255, 255, 255, 0.24)" },
+              visibility: chromeVisible ? "visible" : "hidden",
+              pointerEvents: chromeVisible ? "auto" : "none",
+              "&:hover": { background: "rgba(0, 0, 0, 0.65)" },
               transition: "opacity 160ms ease, background-color 140ms ease",
             }}
           >
@@ -533,12 +700,12 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
         )}
 
         {/* Bottom Prompt Scrim */}
-        {promptText && (
+        {promptText && (!isMobile || !infoOpen) && (
           <Box
             data-viewer-chrome="true"
             onClick={(e) => {
               e.stopPropagation();
-              setInfoOpen(true);
+              openInfo();
             }}
             onTouchStart={(e) => e.stopPropagation()}
             onTouchMove={(e) => e.stopPropagation()}
@@ -556,6 +723,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 "linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.25) 65%, rgba(0, 0, 0, 0) 100%)",
               cursor: "pointer",
               opacity: chromeVisible ? 1 : 0,
+              visibility: chromeVisible ? "visible" : "hidden",
               pointerEvents: chromeVisible ? "auto" : "none",
               transition: "opacity 180ms ease",
             }}
@@ -580,14 +748,16 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
         )}
       </Box>
 
-      <PhotoInfoPanel
-        open={infoOpen}
-        asset={asset}
-        isMobile={isMobile}
-        onClose={() => setInfoOpen(false)}
-        onReuseParams={onReuseParams}
-        onUseSeed={onUseSeed}
-      />
+      {!isMobile && (
+        <PhotoInfoPanel
+          open={infoOpen}
+          asset={asset}
+          isMobile={false}
+          onClose={closeInfo}
+          onReuseParams={onReuseParams}
+          onUseSeed={onUseSeed}
+        />
+      )}
     </Dialog>
   );
 };

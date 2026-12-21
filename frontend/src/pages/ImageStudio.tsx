@@ -7,6 +7,7 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Portal,
   Snackbar,
   useMediaQuery,
   useTheme,
@@ -49,6 +50,8 @@ const ImageStudio: React.FC = () => {
   const draft = useStudioDraft(imageModels);
 
   const [snackbar, setSnackbar] = useState<GallerySnackbar | null>(null);
+
+
   const [selectionActive, setSelectionActive] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pickerMode, setPickerMode] = useState(false);
@@ -556,12 +559,14 @@ const ImageStudio: React.FC = () => {
         </DialogActions>
       </Dialog>
 
+      <Portal>
       <Snackbar
         open={Boolean(snackbar)}
         autoHideDuration={6000}
         onClose={() => setSnackbar(null)}
         message={snackbar?.message}
-        sx={{ zIndex: 1650 }}
+        anchorOrigin={{ horizontal: "center", vertical: "bottom" }}
+        sx={{ zIndex: 2300, pb: `calc(88px + env(safe-area-inset-bottom))` }}
         action={
           snackbar?.actionLabel && snackbar.onAction ? (
             <Button
@@ -578,6 +583,7 @@ const ImageStudio: React.FC = () => {
           ) : undefined
         }
       />
+      </Portal>
     </Box>
   );
 };

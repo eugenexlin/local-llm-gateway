@@ -10,9 +10,15 @@ export interface GestureState {
   startTime: number;
   startPanX: number;
   startPanY: number;
+  deltaY: number;
+  startInfoScroll: number;
+  infoScroll: number;
+  infoGesture: boolean;
+  openedInfo: boolean;
   pinchStartDist: number;
   pinchStartZoom: number;
   lastTapAt: number;
+  tapTarget: "image" | "info" | "other";
   moved: boolean;
 }
 
@@ -23,9 +29,15 @@ const initialGestureState = (): GestureState => ({
   startTime: 0,
   startPanX: 0,
   startPanY: 0,
+  deltaY: 0,
+  startInfoScroll: 0,
+  infoScroll: 0,
+  infoGesture: false,
+  openedInfo: false,
   pinchStartDist: 0,
   pinchStartZoom: 1,
   lastTapAt: 0,
+  tapTarget: "other",
   moved: false,
 });
 
@@ -35,6 +47,18 @@ export interface UseImageStageGesturesOptions {
   getPan: () => { x: number; y: number };
   getTrackX: () => number;
   getDismissY: () => number;
+  getInfoOpen: () => boolean;
+  getInfoScroll: () => number;
+  setInfoScroll: (y: number) => void;
+  /** Maximum vertical surface offset for the current picture/panel geometry. */
+  getInfoMaxScroll: () => number;
+  /** Surface offset that shows the default open panel. */
+  getInfoReveal: () => number;
+  /** Visible panel height in px at a given surface offset. */
+  getInfoPanelVisibility: (scroll: number) => number;
+  /** Minimum visible panel height required to remain open. */
+  getInfoCloseThreshold: () => number;
+  isMobile: boolean;
   hasPrev: boolean;
   hasNext: boolean;
   setZoom: (z: number) => void;
@@ -45,13 +69,16 @@ export interface UseImageStageGesturesOptions {
   /** Measure the stage element's width in px. */
   getStageWidth: () => number;
   /**
-   * Commit a navigation commit to the next/previous image. The compositor handles
-   * any visual transition via its decoupled layer queue.
+   * Commit navigation to the next/previous image. `dragX` is the live track
+   * offset at release so the compositor can continue from the dragged frame.
    */
-  goTo: (direction: -1 | 1, animate?: boolean) => void;
-  /** Called when a vertical swipe exceeds the dismiss threshold. */
+  goTo: (direction: -1 | 1, dragX?: number) => void;
+  /** Called when a downward swipe dismisses the viewer with details closed. */
   onDismiss: () => void;
-  /** Called for a double-tap-to-zoom gesture. */
+  /** Called when an upward swipe opens details or a downward swipe closes them. */
+  onOpenInfo: () => void;
+  onCloseInfo: () => void;
+  /** Called for a double-tap-to-zoom gesture on non-mobile viewers. */
   onToggleZoom: () => void;
 }
 
@@ -83,14 +110,22 @@ export function useImageStageGestures(
       }
       const st = touchRef.current;
       st.moved = false;
+      st.tapTarget = target?.closest("[data-viewer-image]")
+        ? "image"
+        : target?.closest("[data-viewer-info-panel]")
+          ? "info"
+          : "other";
 
       if (e.touches.length === 2) {
         st.mode = "pinch";
-        st.pinchStartDist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY,
-        );
-        st.pinchStartZoom = opts.getZoom();
+        st.moved = true;
+        if (!opts.isMobile) {
+          st.pinchStartDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY,
+          );
+          st.pinchStartZoom = opts.getZoom();
+        }
         return;
       }
 
@@ -98,10 +133,17 @@ export function useImageStageGestures(
         st.startX = e.touches[0].clientX;
         st.startY = e.touches[0].clientY;
         st.startTime = Date.now();
+        st.deltaY = 0;
+        st.startInfoScroll = opts.getInfoScroll();
+        st.infoScroll = st.startInfoScroll;
+        st.infoGesture = opts.isMobile && opts.getInfoOpen();
+        st.openedInfo = false;
         const p = opts.getPan();
         st.startPanX = p.x;
         st.startPanY = p.y;
-        st.mode = opts.getZoom() > 1.05 ? "pan" : "pending";
+        // With details open, vertical swipes belong to the shared surface
+        // rather than panning a zoomed image.
+        st.mode = !st.infoGesture && opts.getZoom() > 1.05 ? "pan" : "pending";
       }
     },
     [opts],
@@ -110,7 +152,12 @@ export function useImageStageGestures(
   const onTouchMove = useCallback(
     (e: React.TouchEvent) => {
       const st = touchRef.current;
-      if (st.mode === "pinch" && e.touches.length === 2 && st.pinchStartDist > 0) {
+      if (
+        !opts.isMobile &&
+        st.mode === "pinch" &&
+        e.touches.length === 2 &&
+        st.pinchStartDist > 0
+      ) {
         const dist = Math.hypot(
           e.touches[0].clientX - e.touches[1].clientX,
           e.touches[0].clientY - e.touches[1].clientY,
@@ -125,6 +172,7 @@ export function useImageStageGestures(
       if (e.touches.length !== 1) return;
       const dx = e.touches[0].clientX - st.startX;
       const dy = e.touches[0].clientY - st.startY;
+      st.deltaY = dy;
       if (Math.hypot(dx, dy) > 8) st.moved = true;
 
       if (st.mode === "pending" && Math.hypot(dx, dy) >= 8) {
@@ -138,7 +186,25 @@ export function useImageStageGestures(
         const atRightEdge = dx < 0 && !opts.hasNext;
         opts.setTrackX(atLeftEdge || atRightEdge ? dx * 0.28 : dx);
       } else if (st.mode === "vertical") {
-        opts.setDismissY(dy > 0 ? dy : 0);
+        if (opts.isMobile && dy < 0 && !st.infoGesture && !st.openedInfo && !opts.getInfoOpen()) {
+          // Open immediately so the panel can move with the finger instead of
+          // appearing only after the gesture has ended.
+          opts.onOpenInfo();
+          st.openedInfo = true;
+        }
+
+        if (opts.isMobile && (st.infoGesture || st.openedInfo)) {
+          const maxScroll = Math.max(0, opts.getInfoMaxScroll());
+          const nextScroll = Math.max(
+            0,
+            Math.min(maxScroll, st.startInfoScroll - dy),
+          );
+          st.infoScroll = nextScroll;
+          opts.setInfoScroll(nextScroll);
+          opts.setDismissY(0);
+        } else {
+          opts.setDismissY(dy > 0 ? dy : 0);
+        }
       }
     },
     [opts],
@@ -157,16 +223,67 @@ export function useImageStageGestures(
         const threshold = Math.min(85, stageW * 0.22);
         const triggered = Math.abs(trackX) > threshold || (velocity > 0.35 && Math.abs(trackX) > 24);
         // Commit synchronously; the compositor handles any slide animation.
-        if (triggered && trackX < 0 && opts.hasNext) opts.goTo(1);
-        else if (triggered && trackX > 0 && opts.hasPrev) opts.goTo(-1);
+        if (triggered && trackX < 0 && opts.hasNext) opts.goTo(1, trackX);
+        else if (triggered && trackX > 0 && opts.hasPrev) opts.goTo(-1, trackX);
         else opts.setTrackX(0);
       } else if (st.mode === "vertical") {
-        if (opts.getDismissY() > 95) opts.onDismiss();
-        else opts.setDismissY(0);
+        const deltaY = st.deltaY;
+
+        if (opts.isMobile && st.infoGesture) {
+          opts.setDismissY(0);
+          if (deltaY > 0) {
+            // Use the unclamped release position: landscape pictures can leave
+            // part of the panel visible at the zero-scroll clamp, and the
+            // gesture must still be able to request a close.
+            const visiblePanel = opts.getInfoPanelVisibility(
+              st.startInfoScroll - deltaY,
+            );
+            const closeThreshold = opts.getInfoCloseThreshold();
+            if (visiblePanel < closeThreshold) {
+              opts.onCloseInfo();
+            } else {
+              // A failed close returns to the position where the gesture began.
+              opts.setInfoScroll(st.startInfoScroll);
+            }
+          } else {
+            // Upward movement reveals more metadata; do not snap it back to
+            // the default reveal position.
+            opts.setInfoScroll(st.infoScroll);
+          }
+        } else if (opts.isMobile && st.openedInfo) {
+          opts.setDismissY(0);
+          if (deltaY < 0) {
+            const reveal = opts.getInfoReveal();
+            const nextScroll = Math.max(
+              0,
+              Math.min(
+                opts.getInfoMaxScroll(),
+                Math.max(st.infoScroll, reveal),
+              ),
+            );
+            opts.setInfoScroll(nextScroll);
+          } else {
+            opts.onCloseInfo();
+          }
+        } else if (opts.isMobile && deltaY < 0) {
+          opts.setDismissY(0);
+          opts.onOpenInfo();
+        } else if (deltaY > 95 || opts.getDismissY() > 95) {
+          opts.onDismiss();
+        } else {
+          opts.setDismissY(0);
+        }
       } else if (!st.moved && st.mode !== "pinch") {
         const now = Date.now();
-        // Ignore the first tap of a double-tap so the zoom gesture stays intact.
-        if (now - st.lastTapAt < 280) {
+        if (opts.isMobile) {
+          st.lastTapAt = 0;
+          if (st.infoGesture && st.tapTarget === "image") {
+            opts.onCloseInfo();
+          } else if (st.tapTarget !== "info") {
+            opts.setChromeVisible((v) => !v);
+          }
+        } else if (now - st.lastTapAt < 280) {
+          // Ignore the first tap of a double-tap so the zoom gesture stays intact.
           opts.onToggleZoom();
           st.lastTapAt = 0;
         } else {

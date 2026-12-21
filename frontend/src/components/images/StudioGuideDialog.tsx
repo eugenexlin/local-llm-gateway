@@ -30,7 +30,7 @@ const SECTIONS = [
   },
   {
     title: "Gallery & Viewer Shortcuts",
-    body: "Desktop: hover the top-left of any tile to select, Shift+Click for ranges, click any photo for full-screen view, and use Arrow keys, I (Details), D (Download), Del (Trash), or Esc. Mobile: pinch the gallery with two fingers to change column count, touch-and-hold (then drag) to multi-select, swipe left/right in the viewer to browse, pinch to zoom, or swipe down to close.",
+    body: "Desktop: hover the top-left of any tile to select, Shift+Click for ranges, click any photo for full-screen view, and use Arrow keys, I (Details), D (Download), Del (Trash), or Esc. Mobile: pinch the gallery with two fingers to change column count, touch-and-hold (then drag) to multi-select, swipe left/right in the viewer to browse, swipe up for details, swipe down to close details or the viewer, or single-touch the image to close details.",
   },
 ];
 

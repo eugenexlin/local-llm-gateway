@@ -92,6 +92,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
         background:
           "linear-gradient(to bottom, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0.28) 65%, rgba(0, 0, 0, 0) 100%)",
         opacity: chromeVisible ? 1 : 0,
+        visibility: chromeVisible ? "visible" : "hidden",
         pointerEvents: chromeVisible ? "auto" : "none",
         transition: "opacity 180ms ease",
       }}

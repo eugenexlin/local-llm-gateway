@@ -7,6 +7,10 @@ export interface OverlayLayer {
   fromX: number;
   toX: number;
   settled: boolean;
+  /** True for a drag-release transition that temporarily hides the base track. */
+  swipe?: boolean;
+  /** Vertical surface offset captured for an outgoing photo/details pair. */
+  infoScroll?: number;
   expiresAt: number;
 }
 
@@ -16,10 +20,18 @@ export interface UseOverlayCompositorOptions {
 
 export interface UseOverlayCompositorResult {
   layers: OverlayLayer[];
-  pushEnter: (asset: GalleryAsset, fromX: number) => void;
-  pushGhost: (asset: GalleryAsset, toX: number) => void;
+  pushEnter: (asset: GalleryAsset, fromX: number, swipe?: boolean) => void;
+  /** Add an outgoing snapshot, optionally starting at a dragged X offset. */
+  pushGhost: (
+    asset: GalleryAsset,
+    toX: number,
+    fromX?: number,
+    swipe?: boolean,
+    infoScroll?: number,
+  ) => void;
   reap: (id: string) => void;
   settle: (id: string) => void;
+  clearSwipe: () => void;
 }
 
 /**
@@ -37,7 +49,7 @@ export function useOverlayCompositor(
   const seqRef = useRef(0);
 
   const pushEnter = useCallback(
-    (asset: GalleryAsset, fromX: number) => {
+    (asset: GalleryAsset, fromX: number, swipe = false) => {
       setLayers((prev) => [
         ...prev,
         {
@@ -46,6 +58,7 @@ export function useOverlayCompositor(
           fromX,
           toX: 0,
           settled: false,
+          swipe,
           expiresAt: Date.now() + duration + 250,
         },
       ]);
@@ -54,15 +67,17 @@ export function useOverlayCompositor(
   );
 
   const pushGhost = useCallback(
-    (asset: GalleryAsset, toX: number) => {
+    (asset: GalleryAsset, toX: number, fromX = 0, swipe = false, infoScroll?: number) => {
       setLayers((prev) => [
         ...prev,
         {
           id: `ghost-${seqRef.current++}`,
           asset,
-          fromX: 0,
+          fromX,
           toX,
           settled: false,
+          swipe,
+          infoScroll,
           expiresAt: Date.now() + duration + 250,
         },
       ]);
@@ -83,6 +98,13 @@ export function useOverlayCompositor(
     });
   }, []);
 
+  const clearSwipe = useCallback(() => {
+    setLayers((prev) => {
+      const next = prev.filter((layer) => !layer.swipe);
+      return next.length === prev.length ? prev : next;
+    });
+  }, []);
+
   // Safety sweep -- catches layers whose onTransitionEnd didn't fire.
   useEffect(() => {
     const sweep = setInterval(() => {
@@ -95,5 +117,5 @@ export function useOverlayCompositor(
     return () => clearInterval(sweep);
   }, []);
 
-  return { layers, pushEnter, pushGhost, reap, settle };
+  return { layers, pushEnter, pushGhost, reap, settle, clearSwipe };
 }
