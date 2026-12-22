@@ -22,6 +22,11 @@ import {
   MOBILE_INFO_CLOSE_RATIO,
 } from "./PhotoSlide";
 import PhotoViewerTopBar from "./PhotoViewerTopBar";
+import {
+  DEFAULT_DOUBLE_TAP_ZOOM,
+  getFittedImageSize,
+  type Point,
+} from "./imageTransformUtils";
 
 import {
   usePhotoCarousel,
@@ -29,6 +34,7 @@ import {
   SLIDE_GAP_PX,
 } from "./usePhotoCarousel";
 import { useImageStageGestures } from "./useImageStageGestures";
+import { useMouseImageGestures } from "./useMouseImageGestures";
 import { useOverlayCompositor, type OverlayLayer } from "./useOverlayCompositor";
 
 const SLIDE_DURATION_MS = 250;
@@ -112,6 +118,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   const isNarrow = useMediaQuery(theme.breakpoints.down("sm"));
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
   const carousel = usePhotoCarousel({
     count: assets.length,
     activeIndex: currentIndex,
@@ -190,10 +197,71 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   const infoOpenRef = useRef(infoOpen);
   infoOpenRef.current = infoOpen;
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const panRef = useRef<Point>({ x: 0, y: 0 });
   const [dismissY, setDismissY] = useState(0);
   const didDragRef = useRef(false);
   const lastTouchEndAtRef = useRef(0);
+  const [panAnimating, setPanAnimating] = useState(false);
+  const [panAnimationDuration, setPanAnimationDuration] = useState(220);
+  const panAnimationTimerRef = useRef<number | null>(null);
+
+  const updateZoom = useCallback((next: number) => {
+    zoomRef.current = next;
+    setZoom(next);
+  }, []);
+
+  const updatePan = useCallback((next: Point) => {
+    panRef.current = next;
+    setPan(next);
+  }, []);
+
+  const syncPanToVisual = useCallback(() => {
+    if (panAnimationTimerRef.current === null || !imageRef.current) return;
+    if (typeof DOMMatrixReadOnly === "undefined") return;
+    const transform = window.getComputedStyle(imageRef.current).transform;
+    if (!transform || transform === "none") return;
+    const matrix = new DOMMatrixReadOnly(transform);
+    if (!Number.isFinite(matrix.e) || !Number.isFinite(matrix.f)) return;
+    updatePan({ x: matrix.e, y: matrix.f - dismissY });
+  }, [dismissY, updatePan]);
+
+  const cancelPanAnimation = useCallback(() => {
+    if (panAnimationTimerRef.current !== null) {
+      window.clearTimeout(panAnimationTimerRef.current);
+      panAnimationTimerRef.current = null;
+    }
+    setPanAnimating(false);
+  }, []);
+
+  const animatePan = useCallback(
+    (target: Point, duration: number) => {
+      cancelPanAnimation();
+      const durationMs = Math.max(0, Math.round(duration));
+      if (durationMs <= 0) {
+        updatePan(target);
+        return;
+      }
+      setPanAnimationDuration(durationMs);
+      setPanAnimating(true);
+      updatePan(target);
+      panAnimationTimerRef.current = window.setTimeout(() => {
+        panAnimationTimerRef.current = null;
+        setPanAnimating(false);
+      }, durationMs);
+    },
+    [cancelPanAnimation, updatePan],
+  );
+
+  useEffect(
+    () => () => {
+      if (panAnimationTimerRef.current !== null) {
+        window.clearTimeout(panAnimationTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const getStageHeight = useCallback(
     () => stageRef.current?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0),
@@ -203,6 +271,34 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     () => stageRef.current?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0),
     [],
   );
+  const getImageSize = useCallback(() => {
+    const stageWidth = getStageWidth();
+    const stageHeight = getStageHeight();
+    if (asset?.width && asset?.height) {
+      const fitted = getFittedImageSize(
+        asset.width,
+        asset.height,
+        stageWidth,
+        stageHeight,
+      );
+      if (fitted) return fitted;
+    }
+
+    const img = imageRef.current;
+    if (img?.naturalWidth && img.naturalHeight) {
+      return getFittedImageSize(
+        img.naturalWidth,
+        img.naturalHeight,
+        stageWidth,
+        stageHeight,
+      );
+    }
+    // Layout dimensions are unaffected by the CSS zoom/pan transform.
+    if (img && img.offsetWidth > 0 && img.offsetHeight > 0) {
+      return { width: img.offsetWidth, height: img.offsetHeight };
+    }
+    return null;
+  }, [asset, getStageHeight, getStageWidth]);
   const getInfoMetrics = useCallback(() => {
     const stageHeight = getStageHeight();
     const imageBottom = asset
@@ -242,12 +338,13 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     }
   }, []);
   const openInfo = useCallback(() => {
+    cancelPanAnimation();
     clearInfoCloseTimer();
     setInfoScrollAnimating(true);
     setInfoClosing(false);
     setInfoOpen(true);
     setInfoScroll(getInfoReveal());
-  }, [clearInfoCloseTimer, getInfoReveal]);
+  }, [cancelPanAnimation, clearInfoCloseTimer, getInfoReveal]);
   const closeInfo = useCallback(() => {
     setInfoScrollAnimating(false);
     setDismissY(0);
@@ -310,17 +407,24 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // Gestures
   // -----------------------------------------------------------------------
   const toggleDoubleZoom = useCallback(() => {
+    cancelPanAnimation();
     if (zoom > 1.05) {
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
+      updateZoom(1);
+      updatePan({ x: 0, y: 0 });
     } else {
-      setZoom(2.2);
-      setPan({ x: 0, y: 0 });
+      updateZoom(DEFAULT_DOUBLE_TAP_ZOOM);
+      updatePan({ x: 0, y: 0 });
     }
-  }, [zoom]);
+  }, [cancelPanAnimation, updatePan, updateZoom, zoom]);
+
+  const handleDoubleClick = useCallback(() => {
+    if (Date.now() - lastTouchEndAtRef.current < 500) return;
+    toggleDoubleZoom();
+  }, [toggleDoubleZoom]);
 
   const handleCommitNav = useCallback(
     (dir: -1 | 1, dragX = 0) => {
+      cancelPanAnimation();
       // Continue a swipe from its released frame. The outgoing and incoming
       // snapshots start where the drag left them; the index still commits now.
       const stageW =
@@ -337,12 +441,12 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       }
       carousel.go(dir, true);
     },
-    [assets, currentIndex, carousel, compositor, infoScroll],
+    [assets, cancelPanAnimation, currentIndex, carousel, compositor, infoScroll],
   );
 
   const gestures = useImageStageGestures({
-    getZoom: () => zoom,
-    getPan: () => pan,
+    getZoom: () => zoomRef.current,
+    getPan: () => panRef.current,
     getTrackX: () => carousel.trackX,
     getDismissY: () => dismissY,
     getInfoOpen: () => infoOpen,
@@ -357,13 +461,16 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     infoClosing,
     hasPrev: prevAsset !== null,
     hasNext: nextAsset !== null,
-    setZoom,
-    setPan,
+    setZoom: updateZoom,
+    setPan: updatePan,
+    onPanRelease: animatePan,
     setTrackX: carousel.setTrackX,
     onSnapBack: carousel.snapBack,
     setDismissY,
     setChromeVisible,
     getStageWidth,
+    getStageHeight,
+    getImageSize,
     goTo: handleCommitNav,
     onDismiss: onClose,
     onOpenInfo: openInfo,
@@ -371,12 +478,33 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     onToggleZoom: toggleDoubleZoom,
   });
 
+  const mouseGestures = useMouseImageGestures({
+    stageRef,
+    assetId: asset?.assetId ?? null,
+    didDragRef,
+    lastTouchEndAtRef,
+    isMobileLayout: isMobile,
+    getInfoOpen: () => infoOpen,
+    isTouchActive: () => gestures.touchRef.current.mode !== "none",
+    getZoom: () => zoomRef.current,
+    getPan: () => panRef.current,
+    getImageSize,
+    getStageWidth,
+    getStageHeight,
+    setZoom: updateZoom,
+    setPan: updatePan,
+    onPanRelease: animatePan,
+    cancelPanAnimation,
+    syncPanToVisual,
+  });
+
   // Reset transforms when the displayed asset changes.
   useEffect(() => {
+    cancelPanAnimation();
     setInfoScrollAnimating(false);
     carousel.resetTransforms();
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
+    updateZoom(1);
+    updatePan({ x: 0, y: 0 });
     setDismissY(0);
 
     if (infoCloseTimerRef.current !== null) {
@@ -393,7 +521,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       setInfoScroll(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayIndex]);
+  }, [displayIndex, cancelPanAnimation, updatePan, updateZoom]);
 
   // Keep the shared surface within its measured scroll range. A newly mounted
   // asset starts at a fresh reveal position rather than inheriting old scroll.
@@ -407,27 +535,6 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     const maxScroll = getInfoMaxScroll();
     setInfoScroll((current) => Math.min(current, maxScroll));
   }, [getInfoReveal, getInfoMaxScroll, infoOpen, infoPanelHeight]);
-
-  const handleImageMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      if (zoom > 1.05 && e.button === 0) {
-        didDragRef.current = false;
-        const startX = e.clientX - pan.x;
-        const startY = e.clientY - pan.y;
-        const handleMouseMove = (ev: MouseEvent) => {
-          didDragRef.current = true;
-          setPan({ x: ev.clientX - startX, y: ev.clientY - startY });
-        };
-        const handleMouseUp = () => {
-          window.removeEventListener("mousemove", handleMouseMove);
-          window.removeEventListener("mouseup", handleMouseUp);
-        };
-        window.addEventListener("mousemove", handleMouseMove);
-        window.addEventListener("mouseup", handleMouseUp);
-      }
-    },
-    [zoom, pan.x, pan.y],
-  );
 
   // -----------------------------------------------------------------------
   // Render
@@ -496,6 +603,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           touchAction: "none",
         }}
         onTouchStart={(e) => {
+          syncPanToVisual();
+          cancelPanAnimation();
           carousel.setAnimating(false);
           setInfoScrollAnimating(false);
           // A new gesture takes over immediately instead of waiting for old
@@ -508,9 +617,15 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           // Finger tracking must remain direct; only release snaps ease.
           setInfoScrollAnimating(false);
         }}
-        onTouchEnd={() => {
+        onTouchEnd={(e) => {
           lastTouchEndAtRef.current = Date.now();
-          gestures.onTouchEnd();
+          gestures.onTouchEnd(e);
+        }}
+        onTouchCancel={() => {
+          syncPanToVisual();
+          cancelPanAnimation();
+          carousel.setAnimating(false);
+          gestures.onTouchCancel();
         }}
         onClick={(e) => {
           if (didDragRef.current) {
@@ -579,12 +694,13 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               onUseSeed={onUseSeed}
               imageContent={
                 <img
+                  ref={imageRef}
                   src={asset.url}
                   alt={promptText ?? "Image preview"}
                   data-viewer-image="true"
                   draggable={false}
-                  onDoubleClick={isMobile ? undefined : toggleDoubleZoom}
-                  onMouseDown={handleImageMouseDown}
+                  onDoubleClick={handleDoubleClick}
+                  onMouseDown={mouseGestures.onMouseDown}
                   style={{
                     maxWidth: "100%",
                     maxHeight: "100%",
@@ -592,9 +708,12 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                     display: "block",
                     cursor: zoom > 1.05 ? "grab" : "zoom-in",
                     transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
-                    transition: carousel.animating
-                      ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
-                      : "none",
+                    willChange: "transform",
+                    transition: panAnimating
+                      ? `transform ${panAnimationDuration}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
+                      : carousel.animating
+                        ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+                        : "none",
                   }}
                 />
               }
@@ -614,8 +733,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                   alt={promptText ?? "Image preview"}
                   data-viewer-image="true"
                   draggable={false}
-                  onDoubleClick={isMobile ? undefined : toggleDoubleZoom}
-                onMouseDown={handleImageMouseDown}
+                  onDoubleClick={handleDoubleClick}
+                onMouseDown={mouseGestures.onMouseDown}
                 style={{
                   maxWidth: "100%",
                   maxHeight: "100%",
@@ -623,9 +742,12 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                   display: "block",
                   cursor: zoom > 1.05 ? "grab" : "zoom-in",
                   transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
-                  transition: carousel.animating
-                    ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
-                    : "none",
+                  willChange: "transform",
+                  transition: panAnimating
+                    ? `transform ${panAnimationDuration}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
+                    : carousel.animating
+                      ? "transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+                      : "none",
                 }}
               />
             </Box>
