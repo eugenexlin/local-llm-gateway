@@ -360,6 +360,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     setZoom,
     setPan,
     setTrackX: carousel.setTrackX,
+    onSnapBack: carousel.snapBack,
     setDismissY,
     setChromeVisible,
     getStageWidth,
@@ -495,6 +496,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           touchAction: "none",
         }}
         onTouchStart={(e) => {
+          carousel.setAnimating(false);
           setInfoScrollAnimating(false);
           // A new gesture takes over immediately instead of waiting for old
           // swipe snapshots to finish and hide the base track.
@@ -664,6 +666,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             {isMobile ? (
               <MobilePhotoSlide
                 asset={layer.asset}
+                interactive={false}
                 infoOpen={infoOpen}
                 infoClosing={infoClosing}
                 animateInfoScroll={infoScrollAnimating}

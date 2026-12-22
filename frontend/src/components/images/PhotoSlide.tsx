@@ -142,6 +142,8 @@ interface MobilePhotoSlideProps {
   onUseSeed?: (seed: number) => void;
   /** The active slide supplies its interactive image; other slides use ImageSlide. */
   imageContent?: React.ReactNode;
+  /** Snapshot layers must not capture a new touch while they are being removed. */
+  interactive?: boolean;
 }
 
 /**
@@ -163,6 +165,7 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
   onReuseParams,
   onUseSeed,
   imageContent,
+  interactive = true,
 }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [panelHeight, setPanelHeight] = useState(0);
@@ -213,6 +216,7 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
         position: "absolute",
         inset: 0,
         overflow: "hidden",
+        pointerEvents: interactive ? undefined : "none",
       }}
       style={style}
     >
@@ -261,7 +265,7 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
               overflow: "hidden",
               boxShadow: "0 -12px 32px rgba(0, 0, 0, 0.28)",
               opacity: infoClosing ? 0 : panelFadeIn ? 1 : 0,
-              pointerEvents: infoClosing ? "none" : "auto",
+              pointerEvents: !interactive || infoClosing ? "none" : "auto",
               transition: "opacity 180ms ease",
             }}
             style={{

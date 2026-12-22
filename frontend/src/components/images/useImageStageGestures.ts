@@ -67,6 +67,8 @@ export interface UseImageStageGesturesOptions {
   setZoom: (z: number) => void;
   setPan: (p: { x: number; y: number }) => void;
   setTrackX: (x: number) => void;
+  /** Animate a rejected horizontal drag back to the centered position. */
+  onSnapBack: () => void;
   setDismissY: (y: number) => void;
   setChromeVisible: (toggle: (v: boolean) => boolean) => void;
   /** Measure the stage element's width in px. */
@@ -240,7 +242,7 @@ export function useImageStageGestures(
         // Commit synchronously; the compositor handles any slide animation.
         if (triggered && trackX < 0 && opts.hasNext) opts.goTo(1, trackX);
         else if (triggered && trackX > 0 && opts.hasPrev) opts.goTo(-1, trackX);
-        else opts.setTrackX(0);
+        else opts.onSnapBack();
       } else if (st.mode === "vertical") {
         const deltaY = st.deltaY;
         // Match the horizontal gesture's flick rule: a short, quick downward

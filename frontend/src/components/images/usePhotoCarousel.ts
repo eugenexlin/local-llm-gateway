@@ -53,6 +53,8 @@ export interface UsePhotoCarouselResult {
   go: (direction: -1 | 1, animate?: boolean) => void;
   goPrev: () => void;
   goNext: () => void;
+  /** Ease a rejected horizontal drag back to the centered position. */
+  snapBack: () => void;
   /** Mutable ref tracking the last navigation direction (-1 = prev, 1 = next). */
   lastDirection: { current: -1 | 1 };
 }
@@ -75,12 +77,20 @@ export function usePhotoCarousel({
   const [animating, setAnimating] = useState(false);
   const lastDirectionRef = useRef<-1 | 1>(1);
 
+  useEffect(() => {
+    if (!animating) return;
+    const timer = window.setTimeout(() => setAnimating(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [animating]);
+
   // The displayed index always mirrors the source of truth — no lagging mirror.
   useEffect(() => {
+    setAnimating(false);
     setTrackX(0);
   }, [activeIndex]);
 
   const resetTransforms = useCallback(() => {
+    setAnimating(false);
     setTrackX(0);
   }, []);
 
@@ -92,6 +102,7 @@ export function usePhotoCarousel({
       const targetIndex = activeIndex + direction;
       if (targetIndex < 0 || targetIndex >= count) return;
       lastDirectionRef.current = direction;
+      setAnimating(false);
       setTrackX(0);
       onChangeIndex(targetIndex, true);
     },
@@ -106,6 +117,11 @@ export function usePhotoCarousel({
     if (activeIndex < count - 1) go(1, false);
   }, [count, activeIndex, go]);
 
+  const snapBack = useCallback(() => {
+    setAnimating(true);
+    setTrackX(0);
+  }, []);
+
   return {
     displayIndex: activeIndex,
     prevAssetExists: activeIndex > 0,
@@ -118,6 +134,7 @@ export function usePhotoCarousel({
     go,
     goPrev,
     goNext,
+    snapBack,
     cancelPendingCommit,
     lastDirection: lastDirectionRef,
   };
