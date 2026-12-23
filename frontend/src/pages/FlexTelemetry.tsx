@@ -44,6 +44,7 @@ import LockIcon from "@mui/icons-material/Lock";
 import GpuIcon from "../components/icons/GpuIcon";
 import RamIcon from "../components/icons/RamIcon";
 import SparklineChart from "../components/charts/SparklineChart";
+import FlexLoraDeploymentCard from "../components/flex/FlexLoraDeploymentCard";
 import { MAX_SPARKLINE_POINTS } from "../utils/constants";
 import { getGaugeColor } from "../utils/colors";
 import {
@@ -2907,6 +2908,22 @@ const FlexTelemetry: React.FC = () => {
                 )}
               </SectionCard>
             </Grid>
+
+            {/* LoRA Status & Global Deployment */}
+            {selectedId && (
+              <Grid size={{ xs: 12 }}>
+                <FlexLoraDeploymentCard
+                  instanceId={selectedId}
+                  instanceOnline={Boolean(activeInstance?.online)}
+                  activeModelId={snapshot.active_model?.id ?? null}
+                  registeredModels={snapshot.registered_models}
+                  hotSwapInProgress={Boolean(snapshot.hot_swap?.in_progress)}
+                  onModelSwitchTriggered={() => {
+                    void fetchLatestAndDelta(selectedId, true);
+                  }}
+                />
+              </Grid>
+            )}
           </Grid>
         </>
       )}

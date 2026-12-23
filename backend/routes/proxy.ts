@@ -2,6 +2,10 @@ import express, { NextFunction, Response } from 'express';
 import { selectModel, getServers, ServerConfig, ModelConfig } from '../config';
 import { ExtendedRequest, optionalApiKey, validateApiKey } from '../middleware/auth';
 import { extractMultipartField, proxyRequestToLlama } from '../utils/proxy-util';
+import {
+  parseVirtualModelAlias,
+  resolveVirtualModelRoute,
+} from '../utils/loraModelAlias';
 import { getModelInfo, getServerHealth, ModelInfo } from '../utils/serverHealth';
 import { mintGatewayRequestId, RequestKind } from '../utils/requestRegistry';
 import {
@@ -198,22 +202,30 @@ router.get(
   },
 );
 
-// Public single-model metadata lookup
+// Public single-model metadata lookup (also resolves model@lora_spec aliases)
 router.get('/models/:modelId', (req: ExtendedRequest, res: Response) => {
   const modelId = Array.isArray(req.params.modelId)
     ? req.params.modelId[0]
     : req.params.modelId;
   const modelInfo = getModelInfo();
-  const info = modelInfo[modelId];
+  const directInfo = modelInfo[modelId];
 
-  if (!info) {
-    return res.status(404).json({
-      error: 'Model not found',
-      message: `Model "${modelId}" not found`,
-    });
+  if (directInfo) {
+    return res.json(formatModelObject(modelId, directInfo, ''));
   }
 
-  res.json(formatModelObject(modelId, info, ''));
+  const parsed = parseVirtualModelAlias(modelId);
+  if (parsed.isAlias && parsed.loraSpec && modelInfo[parsed.baseModel]) {
+    const obj = formatModelObject(modelId, modelInfo[parsed.baseModel], '');
+    obj.base_model = parsed.baseModel;
+    obj.lora = parsed.loraSpec;
+    return res.json(obj);
+  }
+
+  return res.status(404).json({
+    error: 'Model not found',
+    message: `Model "${modelId}" not found`,
+  });
 });
 
 // Optional-auth consolidated multi-instance telemetry list
@@ -311,36 +323,51 @@ const handleAllowedInferenceProxy = (
       modelName = req.body.model;
     }
 
-    const match =
-      !modelName && isImagePath ? selectImageModel() : selectModel(modelName);
+    const resolvedRoute =
+      !modelName && isImagePath
+        ? (() => {
+            const imgMatch = selectImageModel();
+            if (!imgMatch) return null;
+            return {
+              match: imgMatch,
+              upstreamModel: imgMatch.model.name,
+              loggedModel: imgMatch.model.name,
+              loraSpec: null,
+              upstreamBody: req.body,
+              upstreamHeaders: req.headers,
+            };
+          })()
+        : resolveVirtualModelRoute(modelName, req.body, req.headers, selectModel);
 
-    if (!match) {
+    if (!resolvedRoute) {
       return res.status(404).json({
         error: 'Model not found',
         message: `No server configured for model "${modelName}"`,
       });
     }
 
+    const { match, loggedModel, loraSpec, upstreamBody, upstreamHeaders } =
+      resolvedRoute;
     const keyData = req.keyData;
-    const resolvedModelName = modelName || match.model.name;
     const pathWithoutLeadingSlash = normalizedPath.substring(1);
     const fullUrl = `${match.model.url.replace(/\/+$/, '')}/${pathWithoutLeadingSlash}`;
     const gatewayRequestId = mintGatewayRequestId();
 
     if (process.env.SUPPRESS_CONSOLE !== 'true') {
+      const loraTag = loraSpec ? ` [LORA:${loraSpec}]` : '';
       console.log(
-        `[SERVER:${match.server.name}] [KEY:${req.apiKeyId}] [REQ:${gatewayRequestId}] ${req.method} ${fullUrl}`,
+        `[SERVER:${match.server.name}] [KEY:${req.apiKeyId}] [REQ:${gatewayRequestId}]${loraTag} ${req.method} ${fullUrl}`,
       );
     }
 
     proxyRequestToLlama(
       fullUrl,
-      req.body,
+      upstreamBody,
       req.apiKeyId,
       req.method,
       res,
-      req.headers,
-      resolvedModelName,
+      upstreamHeaders,
+      loggedModel,
       {
         gatewayRequestId,
         kind,

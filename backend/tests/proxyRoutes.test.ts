@@ -600,4 +600,39 @@ describe("/v1 proxy auth policy, consolidated discovery/telemetry, and allowlist
     expect(mockUpdateApiKeyPrefix).toHaveBeenCalledWith("key-b", "lf_Xy90");
     expect(KEY_RECORDS[hashKey(USER_B_KEY)].key_prefix).toBe("lf_Xy90");
   });
+
+  it("routes virtual model@lora aliases by rewriting upstream model and injecting X-LoRA", async () => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${USER_A_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "qwen3@ara_v1:1.0,anti_slop:0.5",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockProxyRequestToLlama).toHaveBeenCalledTimes(1);
+    const [fullUrl, upstreamBody, , , , upstreamHeaders, loggedModel] =
+      mockProxyRequestToLlama.mock.calls[0];
+    expect(fullUrl).toBe("http://10.0.0.10:8080/v1/chat/completions");
+    expect(upstreamBody.model).toBe("qwen3");
+    expect(upstreamHeaders["x-lora"]).toBe("ara_v1:1.0,anti_slop:0.5");
+    expect(loggedModel).toBe("qwen3@ara_v1:1.0,anti_slop:0.5");
+
+    // Also verify single-model metadata lookup for virtual alias
+    const metaRes = await fetch(
+      `${baseUrl}/v1/models/${encodeURIComponent("qwen3@ara_v1")}`,
+    );
+    expect(metaRes.status).toBe(200);
+    const metaBody: any = await metaRes.json();
+    expect(metaBody).toMatchObject({
+      id: "qwen3@ara_v1",
+      base_model: "qwen3",
+      lora: "ara_v1",
+    });
+  });
 });

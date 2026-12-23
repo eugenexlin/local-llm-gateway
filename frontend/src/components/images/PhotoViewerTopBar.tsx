@@ -27,7 +27,6 @@ interface PhotoViewerTopBarProps {
   totalCount: number;
   isNarrow: boolean;
   chromeVisible: boolean;
-  infoOpen: boolean;
   hasPrompt: boolean;
   onClose: () => void;
   onEditAsset: (asset: GalleryAsset) => void;
@@ -55,7 +54,6 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   totalCount,
   isNarrow,
   chromeVisible,
-  infoOpen,
   hasPrompt,
   onClose,
   onEditAsset,
@@ -170,10 +168,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
         <Tooltip title="Details (I)">
           <IconButton
             onClick={onToggleInfo}
-            sx={{
-              color: infoOpen ? "primary.light" : "#fff",
-              bgcolor: infoOpen ? "rgba(160, 92, 224, 0.25)" : "transparent",
-            }}
+            sx={{ color: "#fff" }}
             aria-label="Image details"
           >
             <InfoOutlinedIcon />

@@ -162,6 +162,16 @@ router.post(
       const id = typeof req.body?.id === "string" ? req.body.id : undefined;
       const model =
         typeof req.body?.model === "string" ? req.body.model.trim() : "";
+      const rawLora =
+        typeof req.body?.lora === "string"
+          ? req.body.lora.trim()
+          : typeof req.body?.adapter === "string"
+            ? req.body.adapter.trim()
+            : undefined;
+      const mergeOnLoad =
+        typeof req.body?.merge_on_load === "boolean"
+          ? req.body.merge_on_load
+          : undefined;
 
       if (!id || !model) {
         return res
@@ -169,7 +179,10 @@ router.post(
           .json({ error: "Both 'id' and 'model' are required" });
       }
 
-      const result = startFlexModelSwitch(id, model);
+      const result = startFlexModelSwitch(id, model, {
+        lora: rawLora,
+        mergeOnLoad,
+      });
       if (!result) {
         return res
           .status(404)
@@ -177,7 +190,7 @@ router.post(
       }
 
       console.log(
-        `[FLEX MODEL SWITCH] user=${req.user?.id} instance=${id} target=${model} status=${result.status}`,
+        `[FLEX MODEL SWITCH] user=${req.user?.id} instance=${id} target=${model} lora=${rawLora ?? "-"} merge_on_load=${mergeOnLoad ?? false} status=${result.status}`,
       );
 
       return res.status(result.status).json(result.data);

@@ -2,6 +2,7 @@ import React, { useState, useCallback } from "react";
 import { Box, useMediaQuery } from "@mui/material";
 import { useLocation } from "react-router-dom";
 import DrawerNavigation from "./DrawerNavigation";
+import AbliterateBusyBanner from "./AbliterateBusyBanner";
 import theme from "../../theme";
 import { DashboardMetricsProvider } from "../../context/DashboardMetricsContext";
 
@@ -57,6 +58,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           }}
           id="content-centered-wrapper"
         >
+          {!isFullBleed && <AbliterateBusyBanner />}
           {children}
         </Box>
       </Box>

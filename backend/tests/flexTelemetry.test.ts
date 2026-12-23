@@ -1,5 +1,6 @@
 import {
   buildCandidateEndpoints,
+  buildSwitchModelPayload,
   cancelFlexJobForUser,
   isValidFlexTelemetryPayload,
   normalizeBaseUrl,
@@ -154,6 +155,7 @@ describe("Flex Telemetry Helpers", () => {
         purgeUrl: "http://gin:8080/v1/cache/purge",
         switchUrl: "http://gin:8080/v1/switch",
         jobsBaseUrl: "http://gin:8080/v1/jobs",
+        abliterateBaseUrl: "http://gin:8080/v1/abliterate",
         hostPort: "gin:8080",
       });
     });
@@ -166,6 +168,7 @@ describe("Flex Telemetry Helpers", () => {
         purgeUrl: "http://gin:8080/v1/cache/purge",
         switchUrl: "http://gin:8080/v1/switch",
         jobsBaseUrl: "http://gin:8080/v1/jobs",
+        abliterateBaseUrl: "http://gin:8080/v1/abliterate",
         hostPort: "gin:8080",
       });
     });
@@ -396,6 +399,40 @@ describe("Flex Telemetry Helpers", () => {
       expect(crossUserResult.ok).toBe(false);
       expect(crossUserResult.status).toBe(404);
       expect(crossUserResult.data).toEqual({ error: "Job not found" });
+    });
+  });
+
+  describe("buildSwitchModelPayload", () => {
+    it("omits lora and merge_on_load when unspecified", () => {
+      expect(buildSwitchModelPayload("qwen3.5-next")).toEqual({
+        model: "qwen3.5-next",
+      });
+    });
+
+    it("includes trimmed lora and merge_on_load when specified", () => {
+      expect(
+        buildSwitchModelPayload("qwen3.5-next", {
+          lora: "  ara_v1:1.0,anti_slop:0.5  ",
+          mergeOnLoad: true,
+        }),
+      ).toEqual({
+        model: "qwen3.5-next",
+        lora: "ara_v1:1.0,anti_slop:0.5",
+        merge_on_load: true,
+      });
+    });
+
+    it("supports reverting to clean base weights with lora='none' and mergeOnLoad=false", () => {
+      expect(
+        buildSwitchModelPayload("qwen3.5-next", {
+          lora: "none",
+          mergeOnLoad: false,
+        }),
+      ).toEqual({
+        model: "qwen3.5-next",
+        lora: "none",
+        merge_on_load: false,
+      });
     });
   });
 });

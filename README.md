@@ -41,7 +41,7 @@ local-llm-gateway/
 │   │   └── utils/          # Helper functions
 │   ├── vite.config.js      # Vite configuration
 │   └── index.html          # HTML entry point
-├── docker-compose.yml      # Docker deployment
+├── docker-compose.yml.example  # Docker deployment template (copy to docker-compose.yml)
 ├── backend/Dockerfile      # Backend Docker image
 ├── package.json            # Root orchestration scripts
 └── README.md               # Project documentation

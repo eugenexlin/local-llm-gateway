@@ -812,7 +812,6 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           totalCount={assets.length}
           isNarrow={isNarrow}
           chromeVisible={chromeVisible}
-          infoOpen={infoOpen}
           hasPrompt={Boolean(promptText)}
           onClose={onClose}
           onEditAsset={onEditAsset}

@@ -11,6 +11,10 @@ import {
   SanitizedFlexTelemetrySnapshot,
   SanitizedOwnFlexJob,
 } from "../types/flexTelemetry";
+import {
+  FlexModelSwitchOptions,
+  FlexModelSwitchState,
+} from "../types/flexAbliterate";
 
 const POLL_INTERVAL_MS = 2000;
 const LIVE_JOB_STATUS_STALE_MS = 750;
@@ -20,7 +24,7 @@ const HISTORY_MAX_POINTS = 256;
 const FETCH_TIMEOUT_MS = 4000;
 const PURGE_TIMEOUT_MS = 15000;
 const CANCEL_TIMEOUT_MS = 5000;
-const SWITCH_TIMEOUT_MS = 120000;
+const SWITCH_TIMEOUT_MS = 600000;
 
 export interface CandidateEndpoint {
   id: string;
@@ -30,6 +34,7 @@ export interface CandidateEndpoint {
   purgeUrl: string;
   switchUrl: string;
   jobsBaseUrl: string;
+  abliterateBaseUrl: string;
   hostPort: string;
   models: string[];
 }
@@ -49,6 +54,20 @@ interface TrackedInstance {
   lastError: string | null;
   latestSnapshot: FlexTelemetrySnapshot | null;
   history: FlexHistoryPoint[];
+  switchState: FlexModelSwitchState;
+}
+
+function createInitialSwitchState(): FlexModelSwitchState {
+  return {
+    in_progress: false,
+    target_model: null,
+    lora: null,
+    merge_on_load: false,
+    started_at_ms: null,
+    finished_at_ms: null,
+    last_error: null,
+    last_result: null,
+  };
 }
 
 const probeCache = new Map<string, ProbeState>();
@@ -64,6 +83,7 @@ export function normalizeBaseUrl(rawUrl: string): {
   purgeUrl: string;
   switchUrl: string;
   jobsBaseUrl: string;
+  abliterateBaseUrl: string;
   hostPort: string;
 } | null {
   try {
@@ -77,6 +97,7 @@ export function normalizeBaseUrl(rawUrl: string): {
       purgeUrl: `${v1Base}/cache/purge`,
       switchUrl: `${v1Base}/switch`,
       jobsBaseUrl: `${v1Base}/jobs`,
+      abliterateBaseUrl: `${v1Base}/abliterate`,
       hostPort: parsed.host,
     };
   } catch {
@@ -108,6 +129,7 @@ export function buildCandidateEndpoints(
           purgeUrl: normalized.purgeUrl,
           switchUrl: normalized.switchUrl,
           jobsBaseUrl: normalized.jobsBaseUrl,
+          abliterateBaseUrl: normalized.abliterateBaseUrl,
           hostPort: normalized.hostPort,
           models: [model.name],
         });
@@ -287,6 +309,7 @@ function ensureTracked(candidate: CandidateEndpoint): TrackedInstance {
     lastError: null,
     latestSnapshot: null,
     history: [],
+    switchState: createInitialSwitchState(),
   };
   trackedInstances.set(candidate.id, created);
   return created;
@@ -679,19 +702,61 @@ export async function cancelFlexJobForUser(options: {
   }
 }
 
+export function getFlexCandidateEndpoint(id?: string): CandidateEndpoint | null {
+  if (id) {
+    return trackedInstances.get(id)?.candidate ?? null;
+  }
+  const all = Array.from(trackedInstances.values());
+  const online = all.find((inst) => inst.online);
+  return (online ?? all[0])?.candidate ?? null;
+}
+
+export function getFlexModelSwitchState(id: string): FlexModelSwitchState | null {
+  const tracked = trackedInstances.get(id);
+  if (!tracked) return null;
+  return { ...tracked.switchState };
+}
+
+export function buildSwitchModelPayload(
+  targetModel: string,
+  options: FlexModelSwitchOptions = {},
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { model: targetModel };
+  if (typeof options.lora === "string" && options.lora.trim().length > 0) {
+    payload.lora = options.lora.trim();
+  }
+  if (typeof options.mergeOnLoad === "boolean") {
+    payload.merge_on_load = options.mergeOnLoad;
+  }
+  return payload;
+}
+
 export function startFlexModelSwitch(
   id: string,
   targetModel: string,
+  options: FlexModelSwitchOptions = {},
 ): {
   ok: boolean;
   status: number;
   data: Record<string, unknown>;
 } | null {
-  if (!trackedInstances.has(id)) return null;
+  const tracked = trackedInstances.get(id);
+  if (!tracked) return null;
 
-  // The upstream switch can remain pending while weights are loaded. Start it
-  // in the background and let telemetry polling report progress to the UI.
-  void switchFlexModel(id, targetModel)
+  if (tracked.switchState.in_progress) {
+    return {
+      ok: false,
+      status: 409,
+      data: {
+        error: "A model switch or LoRA bake is already in progress on this instance",
+        switch_state: { ...tracked.switchState },
+      },
+    };
+  }
+
+  // The upstream switch can remain pending while weights are loaded/baked. Start it
+  // in the background and let telemetry + abliterate status polling report progress.
+  void switchFlexModel(id, targetModel, options)
     .then((result) => {
       if (result && !result.ok) {
         console.error(
@@ -706,13 +771,19 @@ export function startFlexModelSwitch(
   return {
     ok: true,
     status: 202,
-    data: { status: "accepted", target_model: targetModel },
+    data: {
+      status: "accepted",
+      target_model: targetModel,
+      lora: options.lora?.trim() || undefined,
+      merge_on_load: Boolean(options.mergeOnLoad),
+    },
   };
 }
 
 export async function switchFlexModel(
   id: string,
   targetModel: string,
+  options: FlexModelSwitchOptions = {},
 ): Promise<{
   ok: boolean;
   status: number;
@@ -720,6 +791,18 @@ export async function switchFlexModel(
 } | null> {
   const tracked = trackedInstances.get(id);
   if (!tracked) return null;
+
+  const payload = buildSwitchModelPayload(targetModel, options);
+  tracked.switchState = {
+    in_progress: true,
+    target_model: targetModel,
+    lora: typeof payload.lora === "string" ? payload.lora : null,
+    merge_on_load: Boolean(options.mergeOnLoad),
+    started_at_ms: Date.now(),
+    finished_at_ms: null,
+    last_error: null,
+    last_result: null,
+  };
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), SWITCH_TIMEOUT_MS);
@@ -732,7 +815,7 @@ export async function switchFlexModel(
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({ model: targetModel }),
+      body: JSON.stringify(payload),
     });
     clearTimeout(timeoutId);
 
@@ -744,12 +827,34 @@ export async function switchFlexModel(
     }
 
     if (response.ok) {
+      tracked.switchState = {
+        ...tracked.switchState,
+        in_progress: false,
+        finished_at_ms: Date.now(),
+        last_error: null,
+        last_result: data,
+      };
       const refreshed = await fetchTelemetryFromUrl(
         tracked.candidate.telemetryUrl,
       );
       if (refreshed.ok) {
         recordSnapshot(tracked, refreshed.snapshot);
       }
+    } else {
+      const errObj = data.error as Record<string, unknown> | string | undefined;
+      const errMsg =
+        (typeof errObj === "object" && errObj && typeof errObj.message === "string"
+          ? errObj.message
+          : typeof errObj === "string"
+            ? errObj
+            : null) || `Model switch failed (HTTP ${response.status})`;
+      tracked.switchState = {
+        ...tracked.switchState,
+        in_progress: false,
+        finished_at_ms: Date.now(),
+        last_error: errMsg,
+        last_result: data,
+      };
     }
 
     return {
@@ -765,6 +870,13 @@ export async function switchFlexModel(
           ? "Model hot-swap request timed out"
           : err.message
         : "Failed to contact flex-rocm-inference instance";
+    tracked.switchState = {
+      ...tracked.switchState,
+      in_progress: false,
+      finished_at_ms: Date.now(),
+      last_error: message,
+      last_result: null,
+    };
     return {
       ok: false,
       status: 502,

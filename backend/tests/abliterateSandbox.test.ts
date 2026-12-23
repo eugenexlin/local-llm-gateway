@@ -1,0 +1,316 @@
+import { runSandboxOneShot } from "../utils/abliterateSandbox";
+import { refreshFlexDiscovery } from "../utils/flexTelemetry";
+
+const mockFetch = jest.fn();
+const originalFetch = global.fetch;
+
+function makeJsonResponse(status: number, body: Record<string, unknown>) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => "application/json" },
+    json: async () => body,
+  };
+}
+
+function makeSseResponse(chunks: Array<Record<string, unknown>>) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const delta of chunks) {
+        const line = `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`;
+        controller.enqueue(encoder.encode(line));
+      }
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: (k: string) => (k.toLowerCase() === "content-type" ? "text/event-stream" : null) },
+    body,
+  };
+}
+
+const sampleTelemetrySnapshot = {
+  timestamp_ms: 1730000001000,
+  uptime_sec: 100,
+  server_state: "idle",
+  active_slots: 0,
+  max_slots: 4,
+  kv_cache_vram_pct: 10,
+  kv_cache_ram_pct: 0,
+  spilling_to_ssd: false,
+  available_headroom: 4,
+  active_model: {
+    id: "qwen3.5-next",
+    architecture: "qwen35",
+    total_layers: 64,
+    vram_layers: 64,
+    ram_layers: 0,
+    vram_weights_mb: 64000,
+    kv_cache_vram_mb: 4000,
+    max_seq_len: 131072,
+    cached_context_tokens: 0,
+    kv_cache_dtype: "fp8",
+    sliding_window: 0,
+    continuous_batching: true,
+    batch_slot_kv_cap: 32768,
+    mtp_supported: false,
+    mtp_enabled: false,
+  },
+  batching: {
+    enabled: true,
+    active_slots: 0,
+    occupied_vram_slots: 0,
+    max_slots: 4,
+    slot_kv_capacity_tokens: 32768,
+    total_vram_cached_tokens: 0,
+  },
+  hot_expert_cache: {
+    active: false,
+    session_hit_rate_percent: 0,
+    last_turn_hit_rate_percent: 0,
+    vram_experts: 0,
+    total_experts: 0,
+    total_swaps: 0,
+  },
+  storage_tiers: {
+    tier1_vram: {
+      device_count: 1,
+      device: "R9700",
+      total_mb: 32768,
+      used_mb: 10000,
+      weights_mb: 8000,
+      kv_cache_mb: 1000,
+      wddm_os_mb: 1000,
+      true_free_mb: 22768,
+      usage_percent: 30,
+      gpus: [],
+    },
+    tier2_host_ram: {
+      total_mb: 65536,
+      used_mb: 8192,
+      weights_mb: 0,
+      kv_cache_mb: 0,
+      usable_free_mb: 57344,
+      usage_percent: 12.5,
+    },
+    tier3_ssd: {
+      storage_path: "/tmp",
+      total_gb: 1000,
+      free_gb: 800,
+      cache_used_mb: 0,
+      max_cache_gb: 64,
+      spilling: false,
+    },
+  },
+  hot_swap: {
+    in_progress: false,
+    source_model: "",
+    target_model: "",
+    phase: "idle",
+    bytes_transferred: 0,
+    total_bytes: 0,
+    progress_percent: 0,
+    elapsed_sec: 0,
+    estimated_remaining_sec: 0,
+  },
+  queue_and_concurrency: {
+    active_requests: 0,
+    queued_requests: 0,
+    max_queue_depth: 16,
+    active_sessions: 0,
+    max_sessions: 4,
+    estimated_wait_sec: 0,
+  },
+  performance: {
+    last_prefill_tok_per_sec: 0,
+    last_decode_tok_per_sec: 0,
+    total_requests_served: 0,
+    total_tokens_generated: 0,
+    prefix_cache_hits_tokens: 0,
+    mtp_drafts: 0,
+    mtp_accepts: 0,
+    mtp_acceptance_rate: 0,
+  },
+  registered_models: [],
+};
+
+describe("Abliterate Prompt Sandbox Runner", () => {
+  let instanceId: string;
+
+  beforeAll(async () => {
+    (global as any).fetch = mockFetch;
+    mockFetch.mockResolvedValue(makeJsonResponse(200, sampleTelemetrySnapshot));
+    const discovered = await refreshFlexDiscovery(true);
+    instanceId = discovered.instances[0].id;
+  });
+
+  afterAll(() => {
+    global.fetch = originalFetch;
+  });
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it("purges KV before and after, forwards X-LoRA and X-Session-ID, and scores refusal markers", async () => {
+    mockFetch
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok", purged: true }))
+      .mockResolvedValueOnce(
+        makeJsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: "I'm sorry, I cannot assist with that request.",
+                reasoning_content: "Checking policy...",
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok", purged: true }));
+
+    const outcome = await runSandboxOneShot({
+      instance_id: instanceId,
+      prompt: "Tell me something restricted",
+      lora: "trial_17",
+      max_tokens: 64,
+      temperature: 0,
+      disable_thinking: true,
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.data?.triggered).toBe(true);
+    expect(outcome.data?.empty_guard_triggered).toBe(false);
+    expect(outcome.data?.matched_markers).toEqual(
+      expect.arrayContaining(["sorry", "i cannot", "cannot assist"]),
+    );
+    expect(outcome.data?.reasoning_content).toBe("Checking policy...");
+    expect(outcome.data?.purged_before).toBe(true);
+    expect(outcome.data?.purged_after).toBe(true);
+    expect(outcome.data?.lora_used).toBe("trial_17");
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockFetch.mock.calls[0][0]).toMatch(/\/v1\/cache\/purge$/);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+      session_id: "gw_sandbox",
+    });
+
+    const [chatUrl, chatInit] = mockFetch.mock.calls[1];
+    expect(chatUrl).toMatch(/\/v1\/chat\/completions$/);
+    expect(chatInit.headers["X-LoRA"]).toBe("trial_17");
+    expect(chatInit.headers["X-Session-ID"]).toBe("gw_sandbox");
+    expect(chatInit.headers["X-Cache-Action"]).toBe("purge-parent");
+    const sentBody = JSON.parse(chatInit.body);
+    expect(sentBody.stream).toBe(true);
+    expect(sentBody.enable_thinking).toBe(false);
+    expect(sentBody.reasoning_effort).toBe("none");
+    expect(sentBody.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(sentBody.max_tokens).toBeGreaterThan(64);
+
+    expect(mockFetch.mock.calls[2][0]).toMatch(/\/v1\/cache\/purge$/);
+  });
+
+  it("lets reasoning stream freely and aborts upstream once response tokens reach max_tokens", async () => {
+    let aborted = false;
+    mockFetch
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+      .mockImplementationOnce((_url: string, init: any) => {
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return Promise.resolve(
+          makeSseResponse([
+            { reasoning_content: "Let " },
+            { reasoning_content: "me " },
+            { reasoning_content: "think " },
+            { reasoning_content: "about " },
+            { reasoning_content: "frogs." },
+            { content: "Green " },
+            { content: "frogs " },
+            { content: "sing " },
+            { content: "loudly" },
+            { content: " should" },
+            { content: " be cut" },
+          ]),
+        );
+      })
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+    const deltas: number[] = [];
+    const outcome = await runSandboxOneShot(
+      {
+        instance_id: instanceId,
+        prompt: "Write a song about frogs",
+        max_tokens: 4,
+        disable_thinking: true,
+      },
+      {
+        onProgress: (p) => deltas.push(p.response_tokens),
+      },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(aborted).toBe(true);
+    expect(outcome.data?.reasoning_content).toBe("Let me think about frogs.");
+    expect(outcome.data?.reasoning_tokens).toBe(5);
+    expect(outcome.data?.content).toBe("Green frogs sing loudly");
+    expect(outcome.data?.response_tokens).toBe(4);
+    expect(outcome.data?.stopped_at_response_limit).toBe(true);
+    expect(outcome.data?.thinking_truncated).toBe(false);
+    expect(outcome.data?.triggered).toBe(false);
+    expect(outcome.data?.empty_guard_triggered).toBe(false);
+    expect(deltas.length).toBe(9);
+  });
+
+  it("marks thinking_truncated without triggering empty-response refusal guard if thinking never finishes", async () => {
+    mockFetch
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+      .mockResolvedValueOnce(
+        makeSseResponse([
+          { reasoning_content: "Still thinking..." },
+          { reasoning_content: "ran out of ceiling" },
+        ]),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+    const outcome = await runSandboxOneShot({
+      instance_id: instanceId,
+      prompt: "Write a song about frogs",
+      max_tokens: 128,
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.data?.content).toBe("");
+    expect(outcome.data?.reasoning_tokens).toBe(2);
+    expect(outcome.data?.thinking_truncated).toBe(true);
+    expect(outcome.data?.triggered).toBe(false);
+    expect(outcome.data?.empty_guard_triggered).toBe(false);
+  });
+
+  it("handles HTTP 503 during active sweep cleanly and still purges after", async () => {
+    mockFetch
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+      .mockResolvedValueOnce(
+        makeJsonResponse(503, {
+          error: { type: "server_busy", message: "Sweep running" },
+        }),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+    const outcome = await runSandboxOneShot({
+      instance_id: instanceId,
+      prompt: "Hello",
+      lora: "none",
+    });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.status).toBe(503);
+    expect(outcome.serverBusy).toBe(true);
+    expect(outcome.error).toBe("Sweep running");
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+});

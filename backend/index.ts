@@ -12,6 +12,8 @@ import metrics from './routes/metrics';
 import proxy from './routes/proxy';
 import serverStats from './routes/serverStats';
 import flexTelemetry from './routes/flexTelemetry';
+import flexAbliterate from './routes/flexAbliterate';
+import abliterate from './routes/abliterate';
 import conversations from './routes/conversations';
 import media from './routes/media';
 import { startStatsHistoryCollector, startRemoteStatsPolling } from './utils/systemMetrics';
@@ -22,6 +24,7 @@ import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
 import { purgeExpiredMediaAssets } from './utils/mediaStore';
+import { ensureDefaultWorkspace } from './utils/abliterateDataset';
 
 interface SessionRequest extends Request {
   session: any;
@@ -107,6 +110,8 @@ app.use('/api/api-keys', apiKeys);
 app.use('/api/metrics', metrics);
 app.use('/api/server-stats', serverStats);
 app.use('/api/flex-telemetry', flexTelemetry);
+app.use('/api/flex', flexAbliterate);
+app.use('/api/abliterate', abliterate);
 app.use('/api/conversations', conversations);
 app.use('/api/media', media);
 app.use('/api/chat', chat);
@@ -230,6 +235,7 @@ try {
   setInterval(() => { try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ } }, PURGE_INTERVAL_MS);
 
   if (!config.agentMode) {
+    try { ensureDefaultWorkspace(); } catch { /* non-fatal */ }
     startServerHealthChecks();
     startFlexTelemetryPolling();
   }

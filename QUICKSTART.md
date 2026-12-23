@@ -101,7 +101,7 @@ SERVERS=[
 
 ### Docker Compose
 
-In `docker-compose.yml`, use the `environment` array or `env_file`:
+Copy `docker-compose.yml.example` to `docker-compose.yml` (gitignored) and customize for your host. In `docker-compose.yml`, use the `environment` array or `env_file`:
 
 ```yaml
 services:
@@ -306,7 +306,7 @@ local-llm-gateway/
 │   │   └── utils/            # Helper functions
 │   ├── vite.config.js
 │   └── package.json
-├── docker-compose.yml          # Docker deployment
+├── docker-compose.yml.example  # Docker deployment template (copy to docker-compose.yml)
 ├── package.json                # Root package
 └── README.md                   # Project documentation
 ```

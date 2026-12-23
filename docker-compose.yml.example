@@ -1,3 +1,6 @@
+# Copy this file to docker-compose.yml and customize host paths, ports, and GPU mounts for your machine:
+#   cp docker-compose.yml.example docker-compose.yml
+
 version: '3.8'
 
 services:
@@ -9,6 +12,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - SERVERS=${SERVERS}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
       - FRONTEND_BASE_URL=${FRONTEND_BASE_URL}
@@ -17,6 +21,8 @@ services:
       - SESSION_SECRET=${SESSION_SECRET}
       - SESSION_EXPIRY_HOURS=${SESSION_EXPIRY_HOURS}
       - SUPPRESS_CONSOLE=${SUPPRESS_CONSOLE}
+      - FLEX_DATASETS_DIR=${FLEX_DATASETS_DIR:-/app/abliterate-workspaces}
+      - FLEX_DATASETS_HOST_DIR=${FLEX_DATASETS_HOST_DIR:-}
       - PATH=/opt/rocm/bin:${PATH}
       - LD_LIBRARY_PATH=/opt/rocm/lib:${LD_LIBRARY_PATH}
     devices:
@@ -24,6 +30,7 @@ services:
       - /dev/dri:/dev/dri
     volumes:
       - ./backend/data:/app/data
+      - ./abliterate-workspaces:/app/abliterate-workspaces
       # ROCm / amd-smi GPU monitoring
       - /opt/rocm:/opt/rocm:ro
       - /lib/modules:/lib/modules:ro

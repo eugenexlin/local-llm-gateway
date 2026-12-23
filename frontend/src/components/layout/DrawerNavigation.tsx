@@ -14,6 +14,7 @@ import DashboardIcon from "@mui/icons-material/Dashboard";
 import KeyIcon from "@mui/icons-material/Key";
 import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
 import MemoryIcon from "@mui/icons-material/Memory";
+import ScienceIcon from "@mui/icons-material/Science";
 import PolylineIcon from "@mui/icons-material/Polyline";
 import ChatIcon from "@mui/icons-material/Chat";
 import ImageIcon from "@mui/icons-material/Image";
@@ -111,6 +112,7 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
     { text: "Dashboard", icon: <DashboardIcon />, path: "/dashboard" },
     { text: "Server Stats", icon: <MonitorHeartIcon />, path: "/server-stats" },
     { text: "Flex Telemetry", icon: <MemoryIcon />, path: "/flex-telemetry" },
+    { text: "ARA Studio", icon: <ScienceIcon />, path: "/ara-studio" },
     { text: "Models", icon: <PolylineIcon />, path: "/models" },
     { text: "API Keys", icon: <KeyIcon />, path: "/api-keys" },
     { text: "Chat", icon: <ChatIcon />, path: "/chat" },

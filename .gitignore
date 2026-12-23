@@ -15,6 +15,9 @@ bun.lockb
 .env.test.local
 .env.production.local
 
+# Machine-local Docker Compose override (copy from docker-compose.yml.example)
+/docker-compose.yml
+
 # denpa
 .denpa
 
@@ -65,6 +68,9 @@ coverage/
 
 # image data files
 /backend/data/media/
+
+# ARA abliteration workspaces (datasets, markers, sweep journals)
+/abliterate-workspaces/
 
 # Temporary files
 tmp/

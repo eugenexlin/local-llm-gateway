@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import database from '../database';
 import { selectModel } from '../config';
 import { proxyRequestToLlama } from '../utils/proxy-util';
+import { resolveVirtualModelRoute } from '../utils/loraModelAlias';
 import { requireAuth, SessionRequest } from '../middleware/auth';
 import { mintGatewayRequestId } from '../utils/requestRegistry';
 
@@ -33,23 +34,31 @@ router.post('/completions', requireAuth, (req: SessionRequest, res: Response) =>
     }
 
     const modelName = (req.body as any).model || '';
-    const match = selectModel(modelName);
-    if (!match) {
+    delete req.body.key_id;
+    const resolvedRoute = resolveVirtualModelRoute(
+      modelName,
+      req.body,
+      req.headers,
+      selectModel,
+    );
+    if (!resolvedRoute) {
       return res.status(404).json({
         error: 'Model not found',
         message: `No server configured for model "${modelName}"`,
       });
     }
 
+    const { match, loggedModel, loraSpec, upstreamBody, upstreamHeaders } =
+      resolvedRoute;
     const fullUrl = `${match.model.url}/chat/completions`;
     const gatewayRequestId = mintGatewayRequestId();
 
     if (process.env.SUPPRESS_CONSOLE !== 'true') {
-      console.log(`[SERVER:${match.server.name}] [KEY:${key_id}] [REQ:${gatewayRequestId}] ${req.method} ${fullUrl}`);
+      const loraTag = loraSpec ? ` [LORA:${loraSpec}]` : '';
+      console.log(`[SERVER:${match.server.name}] [KEY:${key_id}] [REQ:${gatewayRequestId}]${loraTag} ${req.method} ${fullUrl}`);
     }
 
-    delete req.body.key_id
-    proxyRequestToLlama(fullUrl, req.body, key_id, req.method, res, req.headers, modelName || match.model.name, {
+    proxyRequestToLlama(fullUrl, upstreamBody, key_id, req.method, res, upstreamHeaders, loggedModel, {
       gatewayRequestId,
       kind: 'chat',
       userId: userId ?? null,

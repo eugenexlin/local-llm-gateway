@@ -1,5 +1,6 @@
 import "dotenv/config";
 import * as crypto from "crypto";
+import * as path from "path";
 import { Request } from "express";
 
 export interface ModelConfig {
@@ -25,6 +26,8 @@ interface Config {
   allowedDomains: string[];
   servers: ServerConfig[];
   agentMode: boolean;
+  flexDatasetsDir: string;
+  flexDatasetsHostDir: string;
 }
 
 const generateSecureSecret = (): string => {
@@ -84,11 +87,29 @@ for (const server of servers) {
 }
 
 const agentMode = process.env.AGENT_MODE === 'true';
+const databasePath = process.env.DATABASE_PATH || "backend/data/database.sqlite";
+
+const resolveDefaultFlexDatasetsDir = (): string => {
+  const backendDir =
+    path.basename(__dirname) === "dist"
+      ? path.resolve(__dirname, "..")
+      : __dirname;
+  const projectRoot =
+    path.basename(backendDir) === "backend"
+      ? path.resolve(backendDir, "..")
+      : backendDir;
+  return path.join(projectRoot, "abliterate-workspaces");
+};
+
+const flexDatasetsDir = path.resolve(
+  process.env.FLEX_DATASETS_DIR || resolveDefaultFlexDatasetsDir(),
+);
+const flexDatasetsHostDir = (process.env.FLEX_DATASETS_HOST_DIR || "").trim();
 
 const config: Config = {
   port: parseInt(process.env.PORT || "3000", 10),
   frontendBaseUrl: process.env.FRONTEND_BASE_URL || "http://localhost:5173",
-  databasePath: process.env.DATABASE_PATH || "backend/data/database.sqlite",
+  databasePath,
   secretKey: process.env.SESSION_SECRET || generateSecureSecret(),
   sessionExpiryHours: parseInt(process.env.SESSION_EXPIRY_HOURS || "24", 10),
   upstreamTimeoutMs: parseInt(process.env.UPSTREAM_TIMEOUT_MS || "3600000", 10),
@@ -101,6 +122,8 @@ const config: Config = {
     : [],
   servers,
   agentMode,
+  flexDatasetsDir,
+  flexDatasetsHostDir,
 };
 
 /**

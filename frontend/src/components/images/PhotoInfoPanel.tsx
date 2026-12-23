@@ -58,7 +58,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
     window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1400);
   };
 
-  const rows: Array<{ label: string; value: string; copyKey?: string }> = [
+  const rows: Array<{ label: string; value: string }> = [
     ...(typeof meta.model === "string" ? [{ label: "Model", value: meta.model }] : []),
     {
       label: "Dimensions",
@@ -68,7 +68,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
     { label: "File size", value: `${formatBytes(asset.sizeBytes)} (${asset.mimeType})` },
     { label: "Kind", value: asset.kind },
     ...(meta.seed !== undefined && meta.seed !== null
-      ? [{ label: "Seed", value: String(meta.seed), copyKey: "seed" }]
+      ? [{ label: "Seed", value: String(meta.seed) }]
       : []),
     ...(meta.steps !== undefined && meta.steps !== null
       ? [{ label: "Steps", value: String(meta.steps) }]
@@ -103,6 +103,8 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
         height: isMobile ? "auto" : "100%",
         bgcolor: "background.paper",
         color: "text.primary",
+        userSelect: "text",
+        WebkitUserSelect: "text",
       }}
     >
       {/* Header */}
@@ -211,7 +213,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
                 <Typography
                   variant="body2"
                   sx={{
-                    fontFamily: row.copyKey ? "monospace" : undefined,
+                    fontFamily: row.label === "Seed" ? "monospace" : undefined,
                     fontSize: "0.82rem",
                     textAlign: "right",
                     wordBreak: "break-word",
@@ -219,7 +221,7 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
                 >
                   {row.value}
                 </Typography>
-                {row.copyKey === "seed" && onUseSeed && !asset.deletedAt && (
+                {row.label === "Seed" && onUseSeed && !asset.deletedAt && (
                   <Tooltip title="Lock this seed in Advanced mode">
                     <IconButton
                       size="small"
@@ -229,19 +231,6 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
                       <LockIcon sx={{ fontSize: 14 }} />
                     </IconButton>
                   </Tooltip>
-                )}
-                {row.copyKey && (
-                  <IconButton
-                    size="small"
-                    onClick={() => copyText(row.copyKey!, row.value)}
-                    aria-label={`Copy ${row.label}`}
-                  >
-                    {copiedKey === row.copyKey ? (
-                      <CheckIcon sx={{ fontSize: 14 }} color="primary" />
-                    ) : (
-                      <ContentCopyIcon sx={{ fontSize: 14 }} />
-                    )}
-                  </IconButton>
                 )}
               </Box>
             </Box>
