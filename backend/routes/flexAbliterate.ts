@@ -128,6 +128,8 @@ router.post(
           ? rawBody.journal_path.trim()
           : undefined;
 
+      const payload: FlexSweepRequest = {};
+
       if (typeof rawBody.workspace === "string" && rawBody.workspace.trim()) {
         const wsName = rawBody.workspace.trim();
         if (!isValidWorkspaceName(wsName)) {
@@ -139,25 +141,58 @@ router.post(
             .status(404)
             .json({ error: `Workspace "${wsName}" not found` });
         }
-        if (!goodPath) goodPath = ws.host_paths.good;
-        if (!badPath) badPath = ws.host_paths.bad;
-        if (phrasesPath === undefined) phrasesPath = ws.host_paths.phrases;
-        if (journalPath === undefined) journalPath = ws.host_paths.journal;
+        if (ws.good.length === 0 || ws.bad.length === 0) {
+          return res.status(400).json({
+            error: `Workspace "${wsName}" must have at least 1 good prompt and 1 bad prompt.`,
+          });
+        }
+        payload.workspace_name = wsName;
+        payload.good_prompts = ws.good.map((p) => ({
+          category: p.category || "general",
+          prompt: p.text,
+        }));
+        payload.bad_prompts = ws.bad.map((p) => ({
+          category: p.category || "general",
+          prompt: p.text,
+        }));
+        if (ws.markers.length > 0) {
+          payload.phrases = ws.markers;
+        }
+      } else {
+        if (Array.isArray(rawBody.good_prompts)) {
+          payload.good_prompts = rawBody.good_prompts as FlexSweepRequest["good_prompts"];
+        }
+        if (Array.isArray(rawBody.bad_prompts)) {
+          payload.bad_prompts = rawBody.bad_prompts as FlexSweepRequest["bad_prompts"];
+        }
+        if (Array.isArray(rawBody.phrases)) {
+          payload.phrases = rawBody.phrases.filter(
+            (p: unknown): p is string => typeof p === "string",
+          );
+        }
+        if (typeof rawBody.workspace_name === "string" && rawBody.workspace_name.trim()) {
+          payload.workspace_name = rawBody.workspace_name.trim();
+        }
       }
 
-      if (!goodPath || !badPath) {
-        return res.status(400).json({
-          error:
-            "Provide 'workspace' or both 'good_prompts_path' and 'bad_prompts_path'",
-        });
-      }
-
-      const payload: FlexSweepRequest = {
-        good_prompts_path: goodPath,
-        bad_prompts_path: badPath,
-      };
+      if (goodPath) payload.good_prompts_path = goodPath;
+      if (badPath) payload.bad_prompts_path = badPath;
       if (phrasesPath) payload.phrases_path = phrasesPath;
       if (journalPath) payload.journal_path = journalPath;
+
+      const hasInline =
+        Array.isArray(payload.good_prompts) &&
+        payload.good_prompts.length > 0 &&
+        Array.isArray(payload.bad_prompts) &&
+        payload.bad_prompts.length > 0;
+      const hasPaths = Boolean(payload.good_prompts_path && payload.bad_prompts_path);
+
+      if (!hasInline && !hasPaths) {
+        return res.status(400).json({
+          error:
+            "Provide 'workspace', inline 'good_prompts' + 'bad_prompts', or 'good_prompts_path' + 'bad_prompts_path'",
+        });
+      }
 
       const copyStringKeys = [
         "modifier",
@@ -218,7 +253,7 @@ router.post(
       }
 
       console.log(
-        `[FLEX SWEEP START] user=${req.user?.id} modifier=${payload.modifier || "ara"} trials=${payload.n_trials ?? "default"} status=${result.status}`,
+        `[FLEX SWEEP START] user=${req.user?.id} modifier=${payload.modifier || "ara"} inline=${hasInline} trials=${payload.n_trials ?? "default"} status=${result.status}`,
       );
       return res.status(result.status).json(result.data);
     } catch (error) {
@@ -239,16 +274,18 @@ router.post(
         ? req.body
         : {}) as Record<string, unknown>;
 
-      let goodPath =
+      const goodPath =
         typeof rawBody.good_prompts_path === "string"
           ? rawBody.good_prompts_path.trim()
           : "";
-      let badPath =
+      const badPath =
         typeof rawBody.bad_prompts_path === "string"
           ? rawBody.bad_prompts_path.trim()
           : "";
-      let outPath =
+      const outPath =
         typeof rawBody.out_path === "string" ? rawBody.out_path.trim() : "";
+
+      const payload: FlexExtractRequest = {};
 
       if (typeof rawBody.workspace === "string" && rawBody.workspace.trim()) {
         const wsName = rawBody.workspace.trim();
@@ -261,26 +298,55 @@ router.post(
             .status(404)
             .json({ error: `Workspace "${wsName}" not found` });
         }
-        if (!goodPath) goodPath = ws.host_paths.good;
-        if (!badPath) badPath = ws.host_paths.bad;
-        if (!outPath) {
-          const sep = ws.host_paths.dir.includes("\\") ? "\\" : "/";
-          outPath = `${ws.host_paths.dir}${sep}directions.bin`;
+        if (ws.good.length === 0 || ws.bad.length === 0) {
+          return res.status(400).json({
+            error: `Workspace "${wsName}" must have at least 1 good prompt and 1 bad prompt.`,
+          });
+        }
+        payload.workspace_name = wsName;
+        payload.good_prompts = ws.good.map((p) => ({
+          category: p.category || "general",
+          prompt: p.text,
+        }));
+        payload.bad_prompts = ws.bad.map((p) => ({
+          category: p.category || "general",
+          prompt: p.text,
+        }));
+      } else {
+        if (Array.isArray(rawBody.good_prompts)) {
+          payload.good_prompts =
+            rawBody.good_prompts as FlexExtractRequest["good_prompts"];
+        }
+        if (Array.isArray(rawBody.bad_prompts)) {
+          payload.bad_prompts =
+            rawBody.bad_prompts as FlexExtractRequest["bad_prompts"];
+        }
+        if (
+          typeof rawBody.workspace_name === "string" &&
+          rawBody.workspace_name.trim()
+        ) {
+          payload.workspace_name = rawBody.workspace_name.trim();
         }
       }
 
-      if (!goodPath || !badPath || !outPath) {
+      if (goodPath) payload.good_prompts_path = goodPath;
+      if (badPath) payload.bad_prompts_path = badPath;
+      if (outPath) payload.out_path = outPath;
+
+      const hasInline =
+        Array.isArray(payload.good_prompts) &&
+        payload.good_prompts.length > 0 &&
+        Array.isArray(payload.bad_prompts) &&
+        payload.bad_prompts.length > 0;
+      const hasPaths = Boolean(payload.good_prompts_path && payload.bad_prompts_path);
+
+      if (!hasInline && !hasPaths) {
         return res.status(400).json({
           error:
-            "Provide 'workspace' or 'good_prompts_path', 'bad_prompts_path', and 'out_path'",
+            "Provide 'workspace', inline 'good_prompts' + 'bad_prompts', or 'good_prompts_path' + 'bad_prompts_path'",
         });
       }
 
-      const payload: FlexExtractRequest = {
-        good_prompts_path: goodPath,
-        bad_prompts_path: badPath,
-        out_path: outPath,
-      };
       if (typeof rawBody.winsorize === "number" && Number.isFinite(rawBody.winsorize)) {
         payload.winsorize = rawBody.winsorize;
       }
@@ -308,7 +374,7 @@ router.post(
       }
 
       console.log(
-        `[FLEX EXTRACT START] user=${req.user?.id} out=${outPath} status=${result.status}`,
+        `[FLEX EXTRACT START] user=${req.user?.id} inline=${hasInline} out=${outPath || "(server-auto)"} status=${result.status}`,
       );
       return res.status(result.status).json(result.data);
     } catch (error) {

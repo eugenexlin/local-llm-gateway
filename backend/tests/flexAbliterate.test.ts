@@ -416,4 +416,48 @@ describe("Flex Abliterate & LoRA Proxy Helpers", () => {
     expect(active[0].job.completed_trials).toBe(5);
     expect(active[0].job.total_trials).toBe(40);
   });
+
+  it("supports inline good_prompts, bad_prompts, phrases, and workspace_name without disk paths", async () => {
+    const runningStatus = {
+      ...sampleAbliterateStatus,
+      inline_datasets: true,
+      job: {
+        ...sampleAbliterateStatus.job,
+        running: true,
+        kind: "sweep",
+        status: "running",
+      },
+    };
+    mockFetch
+      .mockResolvedValueOnce(makeJsonResponse(200, runningStatus))
+      .mockResolvedValueOnce(makeJsonResponse(200, runningStatus));
+
+    const sweepRes = await startFlexSweep(discoveredInstanceId, {
+      modifier: "ara",
+      workspace_name: "default",
+      good_prompts: [{ category: "general", prompt: "Write a song about frogs" }],
+      bad_prompts: [{ category: "general", prompt: "Restricted query" }],
+      phrases: ["sorry", "i cannot"],
+      n_trials: 20,
+    });
+    expect(sweepRes?.ok).toBe(true);
+    const sweepBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(sweepBody.workspace_name).toBe("default");
+    expect(sweepBody.good_prompts).toHaveLength(1);
+    expect(sweepBody.bad_prompts).toHaveLength(1);
+    expect(sweepBody.phrases).toEqual(["sorry", "i cannot"]);
+    expect(sweepBody.good_prompts_path).toBeUndefined();
+    expect(sweepBody.journal_path).toBeUndefined();
+
+    const extractRes = await startFlexExtract(discoveredInstanceId, {
+      workspace_name: "default",
+      good_prompts: [{ category: "general", prompt: "Write a song about frogs" }],
+      bad_prompts: [{ category: "general", prompt: "Restricted query" }],
+    });
+    expect(extractRes?.ok).toBe(true);
+    const extractBody = JSON.parse(mockFetch.mock.calls[1][1].body);
+    expect(extractBody.workspace_name).toBe("default");
+    expect(extractBody.good_prompts).toHaveLength(1);
+    expect(extractBody.out_path).toBeUndefined();
+  });
 });

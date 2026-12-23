@@ -62,6 +62,7 @@ export interface FlexAbliterateJob {
 
 export interface FlexAbliterateStatus {
   ok: boolean;
+  inline_datasets?: boolean;
   active_model: string;
   merged_lora: string;
   lora_mode: FlexLoraMode;
@@ -118,10 +119,19 @@ export interface FlexLoraDeleteRequest {
   model_id?: string;
 }
 
+export interface FlexInlinePromptItem {
+  category?: string;
+  prompt: string;
+}
+
 export interface FlexSweepRequest {
   modifier?: "ara" | "abliteration" | string;
-  good_prompts_path: string;
-  bad_prompts_path: string;
+  workspace_name?: string;
+  good_prompts?: Array<FlexInlinePromptItem | string>;
+  bad_prompts?: Array<FlexInlinePromptItem | string>;
+  phrases?: string[];
+  good_prompts_path?: string;
+  bad_prompts_path?: string;
   phrases_path?: string;
   journal_path?: string;
   resume?: boolean;
@@ -155,9 +165,12 @@ export interface FlexSweepRequest {
 }
 
 export interface FlexExtractRequest {
-  good_prompts_path: string;
-  bad_prompts_path: string;
-  out_path: string;
+  workspace_name?: string;
+  good_prompts?: Array<FlexInlinePromptItem | string>;
+  bad_prompts?: Array<FlexInlinePromptItem | string>;
+  good_prompts_path?: string;
+  bad_prompts_path?: string;
+  out_path?: string;
   winsorize?: number;
   max_prompts?: number;
   auto_prefix?: boolean;

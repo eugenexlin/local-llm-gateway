@@ -73,6 +73,7 @@ export interface FlexModelSwitchState {
 
 export interface FlexAbliterateStatus {
   ok: boolean;
+  inline_datasets?: boolean;
   active_model: string;
   merged_lora: string;
   lora_mode: FlexLoraMode;

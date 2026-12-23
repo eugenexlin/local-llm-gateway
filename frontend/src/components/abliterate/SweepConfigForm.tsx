@@ -102,11 +102,10 @@ const SweepConfigForm: React.FC<SweepConfigFormProps> = ({
   }, [jobRunning]);
 
   useEffect(() => {
-    if (workspace?.host_paths?.dir) {
-      const sep = workspace.host_paths.dir.includes("\\") ? "\\" : "/";
-      setDirectionsPath(`${workspace.host_paths.dir}${sep}directions.bin`);
+    if (flexStatus?.job?.kind === "extract" && flexStatus.job.out_path) {
+      setDirectionsPath(flexStatus.job.out_path);
     }
-  }, [workspace?.host_paths?.dir]);
+  }, [flexStatus?.job?.kind, flexStatus?.job?.out_path]);
 
   const handleStartSweep = async () => {
     if (!instanceId || !workspace || jobRunning || submitting) return;
@@ -120,10 +119,6 @@ const SweepConfigForm: React.FC<SweepConfigFormProps> = ({
       instance_id: instanceId,
       workspace: workspace.name,
       modifier,
-      good_prompts_path: workspace.host_paths.good,
-      bad_prompts_path: workspace.host_paths.bad,
-      phrases_path: workspace.host_paths.phrases,
-      journal_path: workspace.host_paths.journal,
       resume,
       n_trials: nTrials,
       n_startup_trials: nStartupTrials,
@@ -202,8 +197,6 @@ const SweepConfigForm: React.FC<SweepConfigFormProps> = ({
         body: JSON.stringify({
           instance_id: instanceId,
           workspace: workspace.name,
-          good_prompts_path: workspace.host_paths.good,
-          bad_prompts_path: workspace.host_paths.bad,
           out_path: directionsPath.trim() || undefined,
           auto_prefix: autoPrefix,
           response_prefix: responsePrefix,
@@ -224,9 +217,13 @@ const SweepConfigForm: React.FC<SweepConfigFormProps> = ({
       } else {
         await onRefreshStatus();
       }
+      const targetOut =
+        (typeof data?.job?.out_path === "string" && data.job.out_path) ||
+        directionsPath.trim() ||
+        "flex server --loras-dir";
       setAlert({
         severity: "info",
-        message: `Direction extraction started -> ${directionsPath}`,
+        message: `Direction extraction started -> ${targetOut}`,
       });
     } catch (err) {
       setAlert({
@@ -762,7 +759,9 @@ const SweepConfigForm: React.FC<SweepConfigFormProps> = ({
               color="text.secondary"
               sx={{ fontFamily: "monospace" }}
             >
-              Journal: {workspace.host_paths.journal}
+              {flexStatus?.inline_datasets
+                ? `Inline HTTP dataset (${workspace.name}) — journal stored on flex server`
+                : `Workspace: ${workspace.name} (inline HTTP)`}
             </Typography>
           )}
         </Box>
