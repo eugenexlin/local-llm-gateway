@@ -538,23 +538,43 @@ export function workspaceExists(
   }
 }
 
+function chmodIgnoreError(targetPath: string, mode: number): void {
+  if (process.platform === "win32") return;
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch {
+    // Non-fatal if owned by another user on host
+  }
+}
+
+function ensureSharedDir(dirPath: string): void {
+  fs.mkdirSync(dirPath, { recursive: true });
+  chmodIgnoreError(dirPath, 0o777);
+}
+
+function writeSharedFile(filePath: string, content: string): void {
+  fs.writeFileSync(filePath, content, "utf8");
+  chmodIgnoreError(filePath, 0o666);
+}
+
 export function createWorkspace(
   name: string,
   rootDir = config.flexDatasetsDir,
   hostRoot = config.flexDatasetsHostDir,
 ): WorkspaceDetail {
+  const resolvedRoot = path.resolve(rootDir);
   const dir = resolveWorkspaceDir(name, rootDir);
   if (fs.existsSync(dir)) {
     throw new Error(`Workspace "${name}" already exists`);
   }
 
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "good.jsonl"), "", "utf8");
-  fs.writeFileSync(path.join(dir, "bad.jsonl"), "", "utf8");
-  fs.writeFileSync(
+  ensureSharedDir(resolvedRoot);
+  ensureSharedDir(dir);
+  writeSharedFile(path.join(dir, "good.jsonl"), "");
+  writeSharedFile(path.join(dir, "bad.jsonl"), "");
+  writeSharedFile(
     path.join(dir, "phrases.txt"),
     serializeMarkersTxt(DEFAULT_HERETIC_MARKERS),
-    "utf8",
   );
 
   return getWorkspace(name, rootDir, hostRoot)!;
@@ -564,8 +584,18 @@ export function ensureDefaultWorkspace(
   rootDir = config.flexDatasetsDir,
   hostRoot = config.flexDatasetsHostDir,
 ): WorkspaceDetail {
+  const resolvedRoot = path.resolve(rootDir);
+  if (fs.existsSync(resolvedRoot)) {
+    chmodIgnoreError(resolvedRoot, 0o777);
+  }
   const existing = getWorkspace("default", rootDir, hostRoot);
-  if (existing) return existing;
+  if (existing) {
+    chmodIgnoreError(existing.paths.dir, 0o777);
+    chmodIgnoreError(existing.paths.good, 0o666);
+    chmodIgnoreError(existing.paths.bad, 0o666);
+    chmodIgnoreError(existing.paths.phrases, 0o666);
+    return existing;
+  }
   return createWorkspace("default", rootDir, hostRoot);
 }
 
@@ -608,7 +638,8 @@ export function saveWorkspacePrompts(
     throw new Error(`Workspace "${name}" not found`);
   }
   const targetFile = path.join(dir, split === "good" ? "good.jsonl" : "bad.jsonl");
-  fs.writeFileSync(targetFile, serializePromptsJsonl(items), "utf8");
+  chmodIgnoreError(dir, 0o777);
+  writeSharedFile(targetFile, serializePromptsJsonl(items));
   return getWorkspace(name, rootDir, hostRoot)!;
 }
 
@@ -622,10 +653,10 @@ export function saveWorkspaceMarkers(
   if (!fs.existsSync(dir)) {
     throw new Error(`Workspace "${name}" not found`);
   }
-  fs.writeFileSync(
+  chmodIgnoreError(dir, 0o777);
+  writeSharedFile(
     path.join(dir, "phrases.txt"),
     serializeMarkersTxt(markers),
-    "utf8",
   );
   return getWorkspace(name, rootDir, hostRoot)!;
 }
