@@ -75,6 +75,7 @@ export interface SandboxTestRequest {
   disable_thinking?: boolean;
   markers?: string[];
   session_id?: string;
+  api_key_id?: string;
 }
 
 export interface SandboxTestResponse extends MarkerEvaluationResult {

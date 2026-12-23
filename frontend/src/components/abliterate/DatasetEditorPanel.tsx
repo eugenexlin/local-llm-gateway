@@ -10,8 +10,12 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControl,
   IconButton,
+  InputLabel,
   LinearProgress,
+  MenuItem,
+  Select,
   Tab,
   Tabs,
   TextField,
@@ -33,11 +37,67 @@ import {
   PromptItem,
   WorkspaceDetail,
 } from "../../types/abliterateWorkspace";
-import { formatApiError } from "../flex/loraSpecUtils";
+import { FlexAbliterateStatus } from "../../types/flexAbliterate";
+import { formatApiError, isNoneLoraSpec } from "../flex/loraSpecUtils";
+
+function adjustBatchJobAfterRemovals(
+  job: BatchVerifyJobState | null,
+  split: DatasetSplit,
+  removedIndices: Set<number>,
+): BatchVerifyJobState | null {
+  if (!job || job.split !== split || removedIndices.size === 0) return job;
+
+  const sortedRemoved = Array.from(removedIndices).sort((a, b) => a - b);
+  const nextResults: BatchVerifyItemResult[] = [];
+  let triggeredCount = 0;
+  let cleanCount = 0;
+  let emptyGuardCount = 0;
+  let errorCount = 0;
+  const flaggedIndices: number[] = [];
+
+  for (const r of job.results) {
+    if (removedIndices.has(r.index)) continue;
+    let shift = 0;
+    for (const rem of sortedRemoved) {
+      if (rem < r.index) shift++;
+      else break;
+    }
+    const newIndex = r.index - shift;
+    nextResults.push({ ...r, index: newIndex });
+
+    if (r.error) {
+      errorCount++;
+    } else if (r.triggered) {
+      triggeredCount++;
+    } else {
+      cleanCount++;
+    }
+    if (r.empty_guard_triggered) {
+      emptyGuardCount++;
+    }
+    if (r.flagged) {
+      flaggedIndices.push(newIndex);
+    }
+  }
+
+  return {
+    ...job,
+    total: Math.max(0, job.total - removedIndices.size),
+    completed: nextResults.length,
+    triggered_count: triggeredCount,
+    clean_count: cleanCount,
+    empty_guard_count: emptyGuardCount,
+    error_count: errorCount,
+    flagged_indices: flaggedIndices,
+    results: nextResults,
+  };
+}
 
 interface DatasetEditorPanelProps {
   instanceId: string;
   activeModel: string;
+  flexStatus: FlexAbliterateStatus | null;
+  selectedKeyId: string;
   workspace: WorkspaceDetail;
   sweepRunning: boolean;
   onReplacePrompts: (split: DatasetSplit, items: PromptItem[]) => Promise<void>;
@@ -50,6 +110,8 @@ interface DatasetEditorPanelProps {
 const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
   instanceId,
   activeModel,
+  flexStatus,
+  selectedKeyId,
   workspace,
   sweepRunning,
   onReplacePrompts,
@@ -59,6 +121,7 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
   onResetMarkers,
 }) => {
   const [subTab, setSubTab] = useState<"good" | "bad" | "markers">("bad");
+  const [verifyLora, setVerifyLora] = useState<string>("none");
   const [search, setSearch] = useState("");
   const [newCategory, setNewCategory] = useState("general");
   const [newText, setNewText] = useState("");
@@ -82,10 +145,32 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
     };
   }, []);
 
-  // Reset verification results if workspace changes
+  // Reattach to latest in-memory batch verification job for (workspace, split)
   useEffect(() => {
-    setBatchJob(null);
-  }, [workspace.name]);
+    if (subTab === "markers") return;
+    let cancelled = false;
+    const split = subTab;
+    const wsName = workspace.name;
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/abliterate/sandbox/batch-verify/latest?workspace=${encodeURIComponent(wsName)}&split=${encodeURIComponent(split)}`,
+          { credentials: "include", cache: "no-store" },
+        );
+        if (!res.ok || cancelled || !mountedRef.current) return;
+        const data = await res.json();
+        if (cancelled || !mountedRef.current) return;
+        setBatchJob((data?.job as BatchVerifyJobState | null) ?? null);
+      } catch {
+        // non-fatal
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.name, subTab]);
 
   // Poll running batch verification job
   useEffect(() => {
@@ -150,10 +235,12 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
   };
 
   const handleDeletePrompt = async (index: number) => {
-    if (subTab === "markers") return;
-    const next = activeItems.filter((_, i) => i !== index);
-    await onReplacePrompts(subTab, next);
-    setBatchJob(null);
+    if (subTab === "markers" || batchJob?.status === "running") return;
+    const split = subTab;
+    await onPruneIndices(split, [index]);
+    setBatchJob((prev) =>
+      adjustBatchJobAfterRemovals(prev, split, new Set([index])),
+    );
   };
 
   const handleImport = async () => {
@@ -163,7 +250,6 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
       await onImportPrompts(subTab, importRaw);
       setImportRaw("");
       setImportOpen(false);
-      setBatchJob(null);
       setAlert({ severity: "success", message: `Imported prompts into ${subTab}.jsonl.` });
     } catch (err) {
       setAlert({
@@ -199,9 +285,24 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const activeOverlaySpec =
+    flexStatus && !isNoneLoraSpec(flexStatus.active_lora)
+      ? flexStatus.active_lora
+      : null;
+
+  const loadedLoraIds = useMemo(
+    () =>
+      (flexStatus?.loaded_loras || [])
+        .filter((l) => !activeModel || l.model_id === activeModel)
+        .map((l) => l.id),
+    [flexStatus?.loaded_loras, activeModel],
+  );
+
   const handleStartVerify = async () => {
-    if (subTab === "markers") return;
+    if (subTab === "markers" || !selectedKeyId) return;
     setAlert(null);
+    const loraToSend =
+      verifyLora === "__active__" ? activeOverlaySpec || "none" : verifyLora;
     try {
       const res = await fetch("/api/abliterate/sandbox/batch-verify", {
         method: "POST",
@@ -212,7 +313,8 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
           workspace: workspace.name,
           split: subTab,
           model: activeModel || undefined,
-          lora: "none",
+          lora: loraToSend,
+          key_id: selectedKeyId || undefined,
           max_tokens: 128,
           temperature: 0.0,
           disable_thinking: true,
@@ -255,12 +357,14 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
     if (!batchJob || subTab === "markers" || batchJob.flagged_indices.length === 0) {
       return;
     }
+    const split = subTab;
+    const prunedSet = new Set(batchJob.flagged_indices);
     const count = batchJob.flagged_indices.length;
-    await onPruneIndices(subTab, batchJob.flagged_indices);
-    setBatchJob(null);
+    await onPruneIndices(split, batchJob.flagged_indices);
+    setBatchJob((prev) => adjustBatchJobAfterRemovals(prev, split, prunedSet));
     setAlert({
       severity: "success",
-      message: `Pruned ${count} flagged prompt(s) from ${subTab}.jsonl.`,
+      message: `Pruned ${count} flagged prompt(s) from ${split}.jsonl.`,
     });
   };
 
@@ -334,20 +438,55 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
                 >
                   Import
                 </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  color="info"
-                  startIcon={<FactCheckIcon fontSize="small" />}
-                  disabled={
-                    activeItems.length === 0 ||
-                    sweepRunning ||
-                    batchJob?.status === "running"
+                <FormControl size="small" sx={{ minWidth: 145 }}>
+                  <InputLabel id="verify-lora-label">Verify LoRA</InputLabel>
+                  <Select
+                    labelId="verify-lora-label"
+                    label="Verify LoRA"
+                    value={verifyLora}
+                    disabled={batchJob?.status === "running"}
+                    onChange={(e) => setVerifyLora(e.target.value)}
+                  >
+                    <MenuItem value="none">none (Baseline)</MenuItem>
+                    {activeOverlaySpec && (
+                      <MenuItem value="__active__">
+                        Active ({activeOverlaySpec})
+                      </MenuItem>
+                    )}
+                    {loadedLoraIds
+                      .filter((id) => id !== activeOverlaySpec)
+                      .map((id) => (
+                        <MenuItem key={id} value={id}>
+                          {id}
+                        </MenuItem>
+                      ))}
+                  </Select>
+                </FormControl>
+                <Tooltip
+                  title={
+                    !selectedKeyId
+                      ? "Select an API key in the top bar to run Batch Verification"
+                      : ""
                   }
-                  onClick={() => void handleStartVerify()}
                 >
-                  Verify vs Live Model
-                </Button>
+                  <span>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="info"
+                      startIcon={<FactCheckIcon fontSize="small" />}
+                      disabled={
+                        !selectedKeyId ||
+                        activeItems.length === 0 ||
+                        sweepRunning ||
+                        batchJob?.status === "running"
+                      }
+                      onClick={() => void handleStartVerify()}
+                    >
+                      Verify vs Live Model
+                    </Button>
+                  </span>
+                </Tooltip>
               </>
             )}
             <Button
@@ -391,8 +530,11 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
               }}
             >
               <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                Batch Verify ({activeBatchForTab.split}.jsonl — Baseline):{" "}
-                {activeBatchForTab.completed} / {activeBatchForTab.total} (
+                Batch Verify ({activeBatchForTab.split}.jsonl —{" "}
+                {activeBatchForTab.lora && activeBatchForTab.lora !== "none"
+                  ? `X-LoRA: ${activeBatchForTab.lora}`
+                  : "Baseline"}
+                ): {activeBatchForTab.completed} / {activeBatchForTab.total} (
                 {activeBatchForTab.status}) | Triggered:{" "}
                 {activeBatchForTab.triggered_count} | Clean:{" "}
                 {activeBatchForTab.clean_count} | Empty Guard:{" "}
@@ -577,6 +719,7 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
                       <IconButton
                         size="small"
                         color="error"
+                        disabled={batchJob?.status === "running"}
                         onClick={() => void handleDeletePrompt(index)}
                       >
                         <DeleteOutlineIcon fontSize="small" />

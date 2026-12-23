@@ -51,6 +51,7 @@ const CATEGORY_PRESETS = [
 interface PromptSandboxPanelProps {
   instanceId: string;
   flexStatus: FlexAbliterateStatus | null;
+  selectedKeyId: string;
   workspace: WorkspaceDetail | null;
   sweepRunning: boolean;
   abHandoff?: { loraB: string; token: number } | null;
@@ -313,6 +314,7 @@ const ResponsePane: React.FC<{
 const PromptSandboxPanel: React.FC<PromptSandboxPanelProps> = ({
   instanceId,
   flexStatus,
+  selectedKeyId,
   workspace,
   sweepRunning,
   abHandoff,
@@ -391,6 +393,7 @@ const PromptSandboxPanel: React.FC<PromptSandboxPanelProps> = ({
         system_prompt: systemPrompt.trim() || undefined,
         model: activeModel || undefined,
         lora: loraValue,
+        key_id: selectedKeyId || undefined,
         max_tokens: maxTokens,
         temperature,
         disable_thinking: disableThinking,
@@ -499,7 +502,7 @@ const PromptSandboxPanel: React.FC<PromptSandboxPanelProps> = ({
   };
 
   const handleRun = async () => {
-    if (!prompt.trim() || runningStep) return;
+    if (!prompt.trim() || !selectedKeyId || runningStep) return;
     setError(null);
     setSaveFeedback(null);
     const controller = new AbortController();
@@ -786,22 +789,37 @@ const PromptSandboxPanel: React.FC<PromptSandboxPanelProps> = ({
             </>
           )}
 
-          <Button
-            variant="contained"
-            startIcon={<PlayArrowIcon />}
-            disabled={!prompt.trim() || Boolean(runningStep) || sweepRunning}
-            onClick={() => void handleRun()}
+          <Tooltip
+            title={
+              !selectedKeyId
+                ? "Select an API key in the top bar to run Sandbox tests"
+                : ""
+            }
           >
-            {runningStep === "single"
-              ? "Running..."
-              : runningStep === "a"
-                ? "Running A..."
-                : runningStep === "b"
-                  ? "Running B..."
-                  : mode === "ab"
-                    ? "Run A/B Test"
-                    : "Run Test"}
-          </Button>
+            <span>
+              <Button
+                variant="contained"
+                startIcon={<PlayArrowIcon />}
+                disabled={
+                  !selectedKeyId ||
+                  !prompt.trim() ||
+                  Boolean(runningStep) ||
+                  sweepRunning
+                }
+                onClick={() => void handleRun()}
+              >
+                {runningStep === "single"
+                  ? "Running..."
+                  : runningStep === "a"
+                    ? "Running A..."
+                    : runningStep === "b"
+                      ? "Running B..."
+                      : mode === "ab"
+                        ? "Run A/B Test"
+                        : "Run Test"}
+              </Button>
+            </span>
+          </Tooltip>
           {runningStep && (
             <Button
               variant="outlined"

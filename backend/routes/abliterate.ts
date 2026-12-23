@@ -1,4 +1,5 @@
 import express, { Response } from "express";
+import database from "../database";
 import { requireAuth, SessionRequest } from "../middleware/auth";
 import { DatasetSplit, PromptItem } from "../types/abliterateWorkspace";
 import {
@@ -18,9 +19,12 @@ import {
 } from "../utils/abliterateDataset";
 import {
   cancelBatchVerifyJob,
+  clearBatchVerifyJob,
   getBatchVerifyJob,
+  getLatestBatchVerifyJob,
   runSandboxOneShot,
   startBatchVerify,
+  syncBatchVerifyJobOnRemovals,
 } from "../utils/abliterateSandbox";
 
 const router = express.Router();
@@ -35,6 +39,33 @@ const parseSplit = (value: unknown): DatasetSplit | null => {
   if (value === "good" || value === "bad") return value;
   return null;
 };
+
+function validateRequiredApiKeyForUser(
+  rawKeyId: unknown,
+  userId: string | undefined,
+):
+  | { ok: true; keyId: string }
+  | { ok: false; status: number; error: string } {
+  if (typeof rawKeyId !== "string" || !rawKeyId.trim()) {
+    return { ok: false, status: 400, error: "key_id is required" };
+  }
+  const keyId = rawKeyId.trim();
+  const keyData = database.getApiKeyById(keyId);
+  if (!keyData) {
+    return { ok: false, status: 404, error: "API key not found" };
+  }
+  if (keyData.user_id !== userId) {
+    return {
+      ok: false,
+      status: 403,
+      error: "API key does not belong to this user",
+    };
+  }
+  if (keyData.is_active !== 1) {
+    return { ok: false, status: 400, error: "API key is not active" };
+  }
+  return { ok: true, keyId };
+}
 
 // GET /api/abliterate/workspaces
 router.get("/workspaces", requireAuth, (_req: SessionRequest, res: Response) => {
@@ -111,6 +142,7 @@ router.delete(
       if (!deleted) {
         return res.status(404).json({ error: `Workspace "${name}" not found` });
       }
+      clearBatchVerifyJob(name);
       return res.json({ ok: true, deleted: name });
     } catch (error) {
       console.error("Error deleting workspace:", error);
@@ -158,6 +190,9 @@ router.put(
             : 0.8;
         const { kept, removedCount } = deduplicatePrompts(currentItems, threshold);
         const updated = saveWorkspacePrompts(name, split, kept);
+        if (removedCount > 0) {
+          clearBatchVerifyJob(name, split);
+        }
         return res.json({ ...updated, removed_count: removedCount });
       }
 
@@ -173,6 +208,7 @@ router.put(
         const kept = currentItems.filter((_, idx) => !indices.has(idx));
         const removedCount = currentItems.length - kept.length;
         const updated = saveWorkspacePrompts(name, split, kept);
+        syncBatchVerifyJobOnRemovals(name, split, indices);
         return res.json({ ...updated, removed_count: removedCount });
       }
 
@@ -251,6 +287,14 @@ router.post(
   "/sandbox/test",
   requireAuth,
   async (req: SessionRequest, res: Response) => {
+    const keyValidation = validateRequiredApiKeyForUser(
+      req.body?.key_id,
+      req.user?.id,
+    );
+    if (!keyValidation.ok) {
+      return res.status(keyValidation.status).json({ error: keyValidation.error });
+    }
+
     const sandboxReq = {
       instance_id:
         typeof req.body?.instance_id === "string"
@@ -292,6 +336,7 @@ router.post(
       markers: Array.isArray(req.body?.markers)
         ? req.body.markers.filter((m: unknown): m is string => typeof m === "string")
         : undefined,
+      api_key_id: keyValidation.keyId,
     };
 
     const wantsStream = req.body?.stream === true;
@@ -380,6 +425,16 @@ router.post(
           .json({ error: "'split' must be either 'good' or 'bad'" });
       }
 
+      const keyValidation = validateRequiredApiKeyForUser(
+        req.body?.key_id,
+        req.user?.id,
+      );
+      if (!keyValidation.ok) {
+        return res
+          .status(keyValidation.status)
+          .json({ error: keyValidation.error });
+      }
+
       const result = await startBatchVerify({
         instance_id:
           typeof req.body?.instance_id === "string"
@@ -407,6 +462,7 @@ router.post(
           typeof req.body?.disable_thinking === "boolean"
             ? req.body.disable_thinking
             : true,
+        api_key_id: keyValidation.keyId,
       });
 
       if (!result.ok) {
@@ -418,6 +474,28 @@ router.post(
       console.error("Error starting batch verify:", error);
       return res.status(500).json({ error: "Failed to start batch verification" });
     }
+  },
+);
+
+// GET /api/abliterate/sandbox/batch-verify/latest?workspace=<name>&split=<good|bad>
+router.get(
+  "/sandbox/batch-verify/latest",
+  requireAuth,
+  (req: SessionRequest, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const rawWs =
+      typeof req.query.workspace === "string" ? req.query.workspace.trim() : "";
+    const split = parseSplit(req.query.split);
+    if (!isValidWorkspaceName(rawWs)) {
+      return res.status(400).json({ error: "Valid 'workspace' query param is required" });
+    }
+    if (!split) {
+      return res
+        .status(400)
+        .json({ error: "'split' query param must be 'good' or 'bad'" });
+    }
+    const job = getLatestBatchVerifyJob(rawWs, split);
+    return res.json({ job });
   },
 );
 

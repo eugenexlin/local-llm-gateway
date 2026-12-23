@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert,
   Box,
@@ -20,6 +20,8 @@ import {
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import ScienceIcon from "@mui/icons-material/Science";
+import { useAPIKeys } from "../context/APIKeyContext";
+import ApiKeyDropdown from "../components/ui/ApiKeyDropdown";
 import { FlexInstanceInfo } from "../types/flexTelemetry";
 import { FlexAbliterateStatus } from "../types/flexAbliterate";
 import {
@@ -43,6 +45,9 @@ import {
 } from "../components/flex/loraSpecUtils";
 
 const AraStudio: React.FC = () => {
+  const navigate = useNavigate();
+  const { apiKeys, selectedKeyId, setSelectedApiKeyId } = useAPIKeys();
+  const hasActiveApiKeys = apiKeys.some((k) => k.is_active);
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab =
     searchParams.get("tab") === "sweep"
@@ -363,6 +368,17 @@ const AraStudio: React.FC = () => {
         </Box>
 
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Tooltip title="Required API key for logging ARA Sandbox and Batch Verify usage metrics">
+            <Box>
+              <ApiKeyDropdown
+                apiKeys={apiKeys}
+                selectedKeyId={selectedKeyId}
+                onSelectKey={setSelectedApiKeyId}
+                sx={{ minWidth: 185 }}
+              />
+            </Box>
+          </Tooltip>
+
           <FormControl size="small" sx={{ minWidth: 200 }}>
             <InputLabel id="ara-instance-label">Flex Instance</InputLabel>
             <Select
@@ -430,6 +446,29 @@ const AraStudio: React.FC = () => {
         </Alert>
       )}
 
+      {!selectedKeyId && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2 }}
+          action={
+            !hasActiveApiKeys ? (
+              <Button
+                size="small"
+                color="inherit"
+                variant="outlined"
+                onClick={() => navigate("/api-keys")}
+              >
+                Create API Key
+              </Button>
+            ) : undefined
+          }
+        >
+          {hasActiveApiKeys
+            ? "Select an API key in the top bar to run Sandbox tests or Batch Verification (all inference requests must be tied to an API key for usage tracking)."
+            : "Create and select an active API key to run Sandbox tests or Batch Verification."}
+        </Alert>
+      )}
+
       {sweepRunning && flexStatus?.job && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           <strong>ARA Sweep in progress</strong> ({flexStatus.job.phase} — Trial{" "}
@@ -470,6 +509,7 @@ const AraStudio: React.FC = () => {
           <PromptSandboxPanel
             instanceId={selectedInstanceId}
             flexStatus={flexStatus}
+            selectedKeyId={selectedKeyId}
             workspace={workspace}
             sweepRunning={sweepRunning}
             abHandoff={sandboxAbHandoff}
@@ -488,6 +528,8 @@ const AraStudio: React.FC = () => {
             <DatasetEditorPanel
               instanceId={selectedInstanceId}
               activeModel={flexStatus?.active_model || ""}
+              flexStatus={flexStatus}
+              selectedKeyId={selectedKeyId}
               workspace={workspace}
               sweepRunning={sweepRunning}
               onReplacePrompts={handleReplacePrompts}

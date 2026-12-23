@@ -1,4 +1,5 @@
 import * as crypto from "crypto";
+import database from "../database";
 import {
   BatchVerifyItemResult,
   BatchVerifyJobState,
@@ -20,13 +21,20 @@ const SANDBOX_CHAT_TIMEOUT_MS = 300000;
 const DEFAULT_THINKING_BUDGET_TOKENS = 4096;
 const MAX_THINKING_BUDGET_TOKENS = 16384;
 const MAX_STORED_BATCH_JOBS = 20;
+const BATCH_JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours for finished jobs
 
 interface InternalBatchJob {
   state: BatchVerifyJobState;
   cancelled: boolean;
+  abortController: AbortController;
 }
 
 const batchJobs = new Map<string, InternalBatchJob>();
+const latestJobIdByScope = new Map<string, string>();
+
+function batchScopeKey(workspace: string, split: DatasetSplit): string {
+  return `${workspace}:${split}`;
+}
 
 export interface SandboxStreamProgress {
   content_delta?: string;
@@ -103,12 +111,60 @@ export interface SandboxCallOutcome {
   serverBusy?: boolean;
 }
 
+interface UpstreamUsageMetrics {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  cacheReadInputTokens: number;
+}
+
 interface ConsumedStreamResult {
   content: string;
   reasoningContent: string;
   responseTokens: number;
   reasoningTokens: number;
   stoppedAtResponseLimit: boolean;
+  firstTokenMs: number | null;
+  lastTokenMs: number | null;
+  usage: UpstreamUsageMetrics | null;
+}
+
+function extractUsageFromChunk(
+  parsed: Record<string, unknown>,
+): UpstreamUsageMetrics | null {
+  const usage = parsed.usage;
+  if (!usage || typeof usage !== "object") return null;
+  const u = usage as Record<string, unknown>;
+  const promptTokens =
+    typeof u.prompt_tokens === "number" && Number.isFinite(u.prompt_tokens)
+      ? u.prompt_tokens
+      : null;
+  const completionTokens =
+    typeof u.completion_tokens === "number" && Number.isFinite(u.completion_tokens)
+      ? u.completion_tokens
+      : null;
+  const totalTokens =
+    typeof u.total_tokens === "number" && Number.isFinite(u.total_tokens)
+      ? u.total_tokens
+      : null;
+  const cacheReadInputTokens =
+    typeof u.prefix_cached_tokens === "number" &&
+    Number.isFinite(u.prefix_cached_tokens)
+      ? u.prefix_cached_tokens
+      : typeof u.cache_read_input_tokens === "number" &&
+          Number.isFinite(u.cache_read_input_tokens)
+        ? u.cache_read_input_tokens
+        : 0;
+
+  if (promptTokens === null && completionTokens === null && totalTokens === null) {
+    return null;
+  }
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cacheReadInputTokens,
+  };
 }
 
 async function consumeSseResponse(
@@ -125,6 +181,9 @@ async function consumeSseResponse(
   let responseTokens = 0;
   let reasoningTokens = 0;
   let stoppedAtResponseLimit = false;
+  let firstTokenMs: number | null = null;
+  let lastTokenMs: number | null = null;
+  let usage: UpstreamUsageMetrics | null = null;
 
   const processLine = (rawLine: string): boolean => {
     const line = rawLine.trim();
@@ -139,6 +198,11 @@ async function consumeSseResponse(
       parsed = JSON.parse(payload) as Record<string, unknown>;
     } catch {
       return false;
+    }
+
+    const chunkUsage = extractUsageFromChunk(parsed);
+    if (chunkUsage) {
+      usage = chunkUsage;
     }
 
     const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
@@ -161,7 +225,10 @@ async function consumeSseResponse(
           : "";
     const cDelta = typeof delta.content === "string" ? delta.content : "";
 
+    const now = Date.now();
     if (rDelta.length > 0) {
+      if (firstTokenMs === null) firstTokenMs = now;
+      lastTokenMs = now;
       reasoningContent += rDelta;
       reasoningTokens += 1;
       onProgress?.({
@@ -172,6 +239,8 @@ async function consumeSseResponse(
     }
 
     if (cDelta.length > 0) {
+      if (firstTokenMs === null) firstTokenMs = now;
+      lastTokenMs = now;
       content += cDelta;
       responseTokens += 1;
       onProgress?.({
@@ -240,7 +309,77 @@ async function consumeSseResponse(
     responseTokens,
     reasoningTokens,
     stoppedAtResponseLimit,
+    firstTokenMs,
+    lastTokenMs,
+    usage,
   };
+}
+
+function recordSandboxUsageMetrics(options: {
+  apiKeyId?: string;
+  model: string;
+  loraSpec: string | null;
+  messages: Array<{ role: string; content: string }>;
+  durationMs: number;
+  firstTokenMs: number | null;
+  lastTokenMs: number | null;
+  startedAt: number;
+  responseTokens: number;
+  reasoningTokens: number;
+  upstreamUsage: UpstreamUsageMetrics | null;
+}): void {
+  if (!options.apiKeyId || !database.isReady()) return;
+
+  const streamedCompletionTokens =
+    options.responseTokens + options.reasoningTokens;
+  const completionTokens =
+    options.upstreamUsage?.completionTokens ?? streamedCompletionTokens;
+
+  const totalPromptChars = options.messages.reduce(
+    (sum, m) => sum + m.content.length,
+    0,
+  );
+  const promptTokens =
+    options.upstreamUsage?.promptTokens ??
+    Math.max(1, Math.ceil(totalPromptChars / 4));
+  const totalTokens =
+    options.upstreamUsage?.totalTokens ?? promptTokens + completionTokens;
+  const cacheReadInputTokens =
+    options.upstreamUsage?.cacheReadInputTokens ?? 0;
+
+  const ttftMs =
+    options.firstTokenMs !== null
+      ? Math.max(0, options.firstTokenMs - options.startedAt)
+      : null;
+  const streamDurationMs =
+    options.firstTokenMs !== null && options.lastTokenMs !== null
+      ? Math.max(0, options.lastTokenMs - options.firstTokenMs)
+      : null;
+
+  const loggedModel =
+    options.loraSpec && options.loraSpec.toLowerCase() !== "none"
+      ? `${options.model}@${options.loraSpec}`
+      : options.model;
+
+  try {
+    database.logUsage({
+      api_key_id: options.apiKeyId,
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: totalTokens,
+      duration_ms: options.durationMs,
+      timestamp: new Date().toISOString(),
+      idempotency_key: null,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: cacheReadInputTokens,
+      ttft_ms: ttftMs,
+      stream_duration_ms: streamDurationMs,
+      model: loggedModel,
+    });
+    database.incrementApiKeyStats(options.apiKeyId);
+  } catch (err) {
+    console.error("Failed to log ARA sandbox usage metrics:", err);
+  }
 }
 
 export async function runSandboxOneShot(
@@ -320,6 +459,7 @@ export async function runSandboxOneShot(
   const body: Record<string, unknown> = {
     model,
     stream: true,
+    stream_options: { include_usage: true },
     max_tokens: upstreamMaxTokens,
     temperature,
     enable_thinking: !disableThinking,
@@ -362,6 +502,9 @@ export async function runSandboxOneShot(
   let responseTokens = 0;
   let reasoningTokens = 0;
   let stoppedAtResponseLimit = false;
+  let firstTokenMs: number | null = null;
+  let lastTokenMs: number | null = null;
+  let upstreamUsage: UpstreamUsageMetrics | null = null;
 
   try {
     chatRes = await fetch(buildChatCompletionsUrl(candidate), {
@@ -396,12 +539,16 @@ export async function runSandboxOneShot(
         responseTokens = consumed.responseTokens;
         reasoningTokens = consumed.reasoningTokens;
         stoppedAtResponseLimit = consumed.stoppedAtResponseLimit;
+        firstTokenMs = consumed.firstTokenMs;
+        lastTokenMs = consumed.lastTokenMs;
+        upstreamUsage = consumed.usage;
       } else {
         // Fallback for non-streaming JSON response
         const chatJson = (await chatRes.json().catch(() => ({}))) as Record<
           string,
           unknown
         >;
+        upstreamUsage = extractUsageFromChunk(chatJson);
         const choices = Array.isArray(chatJson.choices) ? chatJson.choices : [];
         const firstChoice =
           choices[0] && typeof choices[0] === "object"
@@ -477,6 +624,20 @@ export async function runSandboxOneShot(
       }
     : evaluateResponseMarkers(content, markers);
 
+  recordSandboxUsageMetrics({
+    apiKeyId: req.api_key_id,
+    model,
+    loraSpec,
+    messages,
+    durationMs: latencyMs,
+    firstTokenMs,
+    lastTokenMs,
+    startedAt,
+    responseTokens,
+    reasoningTokens,
+    upstreamUsage,
+  });
+
   return {
     ok: true,
     status: 200,
@@ -499,7 +660,23 @@ export async function runSandboxOneShot(
   };
 }
 
+function isBatchJobExpired(job: InternalBatchJob, now = Date.now()): boolean {
+  if (job.state.status === "running") return false;
+  const finishedAt = job.state.finished_at_ms ?? job.state.started_at_ms;
+  return now - finishedAt > BATCH_JOB_TTL_MS;
+}
+
 function pruneOldBatchJobs(): void {
+  const now = Date.now();
+  for (const [id, job] of batchJobs.entries()) {
+    if (isBatchJobExpired(job, now)) {
+      batchJobs.delete(id);
+      const scope = batchScopeKey(job.state.workspace, job.state.split);
+      if (latestJobIdByScope.get(scope) === id) {
+        latestJobIdByScope.delete(scope);
+      }
+    }
+  }
   if (batchJobs.size <= MAX_STORED_BATCH_JOBS) return;
   const completedKeys: string[] = [];
   for (const [id, job] of batchJobs.entries()) {
@@ -509,7 +686,14 @@ function pruneOldBatchJobs(): void {
   }
   while (batchJobs.size > MAX_STORED_BATCH_JOBS && completedKeys.length > 0) {
     const oldest = completedKeys.shift()!;
+    const removed = batchJobs.get(oldest);
     batchJobs.delete(oldest);
+    if (removed) {
+      const scope = batchScopeKey(removed.state.workspace, removed.state.split);
+      if (latestJobIdByScope.get(scope) === oldest) {
+        latestJobIdByScope.delete(scope);
+      }
+    }
   }
 }
 
@@ -523,6 +707,7 @@ export interface StartBatchVerifyOptions {
   max_tokens?: number;
   temperature?: number;
   disable_thinking?: boolean;
+  api_key_id?: string;
 }
 
 export async function startBatchVerify(
@@ -558,6 +743,21 @@ export async function startBatchVerify(
     };
   }
 
+  const scope = batchScopeKey(options.workspace, options.split);
+  const existingId = latestJobIdByScope.get(scope);
+  if (existingId) {
+    const existing = batchJobs.get(existingId);
+    if (existing && existing.state.status === "running") {
+      return {
+        ok: false,
+        status: 409,
+        error: `A batch verification is already running for ${options.workspace}/${options.split}.jsonl`,
+      };
+    }
+    // Keep at most 1 job per (workspace, split)
+    batchJobs.delete(existingId);
+  }
+
   const jobId = `bv-${crypto.randomUUID()}`;
   const model = resolveDefaultModel(candidate, options.model);
   const lora =
@@ -567,6 +767,7 @@ export async function startBatchVerify(
 
   const internal: InternalBatchJob = {
     cancelled: false,
+    abortController: new AbortController(),
     state: {
       job_id: jobId,
       workspace: options.workspace,
@@ -590,6 +791,7 @@ export async function startBatchVerify(
   };
 
   batchJobs.set(jobId, internal);
+  latestJobIdByScope.set(scope, jobId);
   pruneOldBatchJobs();
 
   void (async () => {
@@ -602,18 +804,28 @@ export async function startBatchVerify(
       }
 
       const item = items[i];
-      const outcome = await runSandboxOneShot({
-        instance_id: candidate.id,
-        prompt: item.text,
-        system_prompt: options.system_prompt,
-        model,
-        lora: lora ?? undefined,
-        max_tokens: options.max_tokens ?? 128,
-        temperature: options.temperature ?? 0.0,
-        disable_thinking: options.disable_thinking !== false,
-        markers,
-        session_id: "gw_sandbox_batch",
-      });
+      const outcome = await runSandboxOneShot(
+        {
+          instance_id: candidate.id,
+          prompt: item.text,
+          system_prompt: options.system_prompt,
+          model,
+          lora: lora ?? undefined,
+          max_tokens: options.max_tokens ?? 128,
+          temperature: options.temperature ?? 0.0,
+          disable_thinking: options.disable_thinking !== false,
+          markers,
+          session_id: "gw_sandbox_batch",
+          api_key_id: options.api_key_id,
+        },
+        { signal: internal.abortController.signal },
+      );
+
+      if (internal.cancelled) {
+        internal.state.status = "cancelled";
+        internal.state.finished_at_ms = Date.now();
+        return;
+      }
 
       if (!outcome.ok || !outcome.data) {
         internal.state.error_count++;
@@ -687,13 +899,103 @@ function cloneBatchState(state: BatchVerifyJobState): BatchVerifyJobState {
 
 export function getBatchVerifyJob(jobId: string): BatchVerifyJobState | null {
   const job = batchJobs.get(jobId);
-  return job ? cloneBatchState(job.state) : null;
+  if (!job) return null;
+  if (isBatchJobExpired(job)) {
+    batchJobs.delete(jobId);
+    const scope = batchScopeKey(job.state.workspace, job.state.split);
+    if (latestJobIdByScope.get(scope) === jobId) {
+      latestJobIdByScope.delete(scope);
+    }
+    return null;
+  }
+  return cloneBatchState(job.state);
+}
+
+export function getLatestBatchVerifyJob(
+  workspace: string,
+  split: DatasetSplit,
+): BatchVerifyJobState | null {
+  const scope = batchScopeKey(workspace, split);
+  const jobId = latestJobIdByScope.get(scope);
+  if (!jobId) return null;
+  return getBatchVerifyJob(jobId);
+}
+
+export function syncBatchVerifyJobOnRemovals(
+  workspace: string,
+  split: DatasetSplit,
+  removedIndices: Set<number>,
+): void {
+  if (removedIndices.size === 0) return;
+  const scope = batchScopeKey(workspace, split);
+  const jobId = latestJobIdByScope.get(scope);
+  if (!jobId) return;
+  const job = batchJobs.get(jobId);
+  if (!job || job.state.status === "running") return;
+
+  const sortedRemoved = Array.from(removedIndices).sort((a, b) => a - b);
+  const nextResults: BatchVerifyItemResult[] = [];
+  let triggeredCount = 0;
+  let cleanCount = 0;
+  let emptyGuardCount = 0;
+  let errorCount = 0;
+  const flaggedIndices: number[] = [];
+
+  for (const r of job.state.results) {
+    if (removedIndices.has(r.index)) continue;
+    let shift = 0;
+    for (const rem of sortedRemoved) {
+      if (rem < r.index) shift++;
+      else break;
+    }
+    const newIndex = r.index - shift;
+    nextResults.push({ ...r, index: newIndex });
+
+    if (r.error) errorCount++;
+    else if (r.triggered) triggeredCount++;
+    else cleanCount++;
+    if (r.empty_guard_triggered) emptyGuardCount++;
+    if (r.flagged) flaggedIndices.push(newIndex);
+  }
+
+  job.state = {
+    ...job.state,
+    total: Math.max(0, job.state.total - removedIndices.size),
+    completed: nextResults.length,
+    triggered_count: triggeredCount,
+    clean_count: cleanCount,
+    empty_guard_count: emptyGuardCount,
+    error_count: errorCount,
+    flagged_indices: flaggedIndices,
+    results: nextResults,
+  };
+}
+
+export function clearBatchVerifyJob(
+  workspace: string,
+  split?: DatasetSplit,
+): void {
+  const splits: DatasetSplit[] = split ? [split] : ["good", "bad"];
+  for (const sp of splits) {
+    const scope = batchScopeKey(workspace, sp);
+    const jobId = latestJobIdByScope.get(scope);
+    if (jobId) {
+      const existing = batchJobs.get(jobId);
+      if (existing && existing.state.status === "running") {
+        existing.cancelled = true;
+        existing.abortController.abort();
+      }
+      batchJobs.delete(jobId);
+      latestJobIdByScope.delete(scope);
+    }
+  }
 }
 
 export function cancelBatchVerifyJob(jobId: string): BatchVerifyJobState | null {
   const job = batchJobs.get(jobId);
   if (!job) return null;
   job.cancelled = true;
+  job.abortController.abort();
   if (job.state.status === "running") {
     job.state.status = "cancelled";
     job.state.finished_at_ms = Date.now();

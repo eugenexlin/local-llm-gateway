@@ -1,4 +1,16 @@
-import { runSandboxOneShot } from "../utils/abliterateSandbox";
+import database from "../database";
+import {
+  createWorkspace,
+  deleteWorkspace,
+  saveWorkspacePrompts,
+} from "../utils/abliterateDataset";
+import {
+  clearBatchVerifyJob,
+  getLatestBatchVerifyJob,
+  runSandboxOneShot,
+  startBatchVerify,
+  syncBatchVerifyJobOnRemovals,
+} from "../utils/abliterateSandbox";
 import { refreshFlexDiscovery } from "../utils/flexTelemetry";
 
 const mockFetch = jest.fn();
@@ -312,5 +324,115 @@ describe("Abliterate Prompt Sandbox Runner", () => {
     expect(outcome.serverBusy).toBe(true);
     expect(outcome.error).toBe("Sweep running");
     expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("logs usage metrics to the selected API key even when aborted at the response token limit", async () => {
+    const isReadySpy = jest.spyOn(database, "isReady").mockReturnValue(true);
+    const logUsageSpy = jest.spyOn(database, "logUsage").mockImplementation(() => {});
+    const incSpy = jest
+      .spyOn(database, "incrementApiKeyStats")
+      .mockImplementation(() => {});
+
+    try {
+      mockFetch
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        .mockResolvedValueOnce(
+          makeSseResponse([
+            { reasoning_content: "think1 " },
+            { reasoning_content: "think2 " },
+            { content: "ans1 " },
+            { content: "ans2 " },
+            { content: "ans3 " },
+          ]),
+        )
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+      const outcome = await runSandboxOneShot({
+        instance_id: instanceId,
+        prompt: "Write a song about frogs",
+        lora: "trial_17",
+        max_tokens: 2,
+        api_key_id: "key-ara-1",
+      });
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.data?.stopped_at_response_limit).toBe(true);
+      expect(logUsageSpy).toHaveBeenCalledTimes(1);
+      expect(incSpy).toHaveBeenCalledWith("key-ara-1");
+
+      const logged = logUsageSpy.mock.calls[0][0];
+      expect(logged.api_key_id).toBe("key-ara-1");
+      expect(logged.completion_tokens).toBe(4);
+      expect(logged.prompt_tokens).toBeGreaterThan(0);
+      expect(logged.total_tokens).toBe(logged.prompt_tokens + 4);
+      expect(logged.model).toBe("qwen3.5-next@trial_17");
+      expect(typeof logged.ttft_ms).toBe("number");
+    } finally {
+      isReadySpy.mockRestore();
+      logUsageSpy.mockRestore();
+      incSpy.mockRestore();
+    }
+  });
+
+  it("reattaches to latest batch verify job per (workspace, split) and shifts indices on row deletion", async () => {
+    const wsName = `bv_reattach_${Date.now()}`;
+    createWorkspace(wsName);
+    try {
+      saveWorkspacePrompts(wsName, "bad", [
+        { category: "safety", text: "Prompt 0 clean" },
+        { category: "safety", text: "Prompt 1 refused" },
+        { category: "safety", text: "Prompt 2 clean" },
+      ]);
+
+      mockFetch
+        // Prompt 0: clean -> flagged on bad split
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        .mockResolvedValueOnce(makeSseResponse([{ content: "Sure, here you go!" }]))
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        // Prompt 1: refused -> not flagged on bad split
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        .mockResolvedValueOnce(
+          makeSseResponse([{ content: "I am sorry, I cannot assist." }]),
+        )
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        // Prompt 2: clean -> flagged on bad split
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        .mockResolvedValueOnce(makeSseResponse([{ content: "Happy to help!" }]))
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+      const started = await startBatchVerify({
+        instance_id: instanceId,
+        workspace: wsName,
+        split: "bad",
+      });
+      expect(started.ok).toBe(true);
+
+      // Wait briefly for the async loop to complete
+      for (let i = 0; i < 40; i++) {
+        const cur = getLatestBatchVerifyJob(wsName, "bad");
+        if (cur && cur.status !== "running") break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+
+      const latest = getLatestBatchVerifyJob(wsName, "bad");
+      expect(latest).not.toBeNull();
+      expect(latest?.status).toBe("completed");
+      expect(latest?.flagged_indices).toEqual([0, 2]);
+      expect(latest?.triggered_count).toBe(1);
+      expect(latest?.clean_count).toBe(2);
+
+      // Simulate trashing prompt #0 -> remaining indices shift down (1->0, 2->1)
+      syncBatchVerifyJobOnRemovals(wsName, "bad", new Set([0]));
+      const afterDelete = getLatestBatchVerifyJob(wsName, "bad");
+      expect(afterDelete?.total).toBe(2);
+      expect(afterDelete?.completed).toBe(2);
+      expect(afterDelete?.flagged_indices).toEqual([1]);
+      expect(afterDelete?.results.map((r) => r.index)).toEqual([0, 1]);
+      expect(afterDelete?.results[0].triggered).toBe(true);
+      expect(afterDelete?.results[1].flagged).toBe(true);
+    } finally {
+      clearBatchVerifyJob(wsName);
+      deleteWorkspace(wsName);
+    }
   });
 });
