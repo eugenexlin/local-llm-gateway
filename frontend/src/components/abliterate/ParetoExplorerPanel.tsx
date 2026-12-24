@@ -152,10 +152,21 @@ const ParetoExplorerPanel: React.FC<ParetoExplorerPanelProps> = ({
     message: string;
   } | null>(null);
 
-  const job = flexStatus?.job;
+  const liveJob = flexStatus?.job;
+  const livePareto = liveJob?.pareto_trials || [];
+  const savedSweep =
+    livePareto.length === 0 ? flexStatus?.last_saved_sweep ?? null : null;
+  const isShowingSavedSnapshot = Boolean(
+    savedSweep && savedSweep.job.pareto_trials.length > 0,
+  );
+  const job = isShowingSavedSnapshot ? savedSweep!.job : liveJob;
   const paretoTrials = job?.pareto_trials || [];
-  const activeTrialId = job?.active_trial_id ?? null;
-  const jobRunning = Boolean(job?.running);
+  const activeTrialId = isShowingSavedSnapshot
+    ? null
+    : (liveJob?.active_trial_id ?? null);
+  const jobRunning = Boolean(liveJob?.running);
+  const trialActionsDisabled =
+    jobRunning || busyTrialId !== null || isShowingSavedSnapshot;
 
   const { points, secondaryLabel, isRate } = useMemo(() => {
     if (paretoTrials.length === 0) {
@@ -355,6 +366,20 @@ const ParetoExplorerPanel: React.FC<ParetoExplorerPanelProps> = ({
           )}
         </Box>
 
+        {isShowingSavedSnapshot && savedSweep && (
+          <Alert severity="info">
+            Showing last saved sweep snapshot for{" "}
+            <strong>{savedSweep.model_id || "model"}</strong> (saved{" "}
+            {new Date(savedSweep.saved_at).toLocaleString()}). The live in-memory
+            ARA session on <code>flex-cli</code> is no longer loaded — to
+            activate or export these trials, check{" "}
+            <strong>Resume from existing journal.jsonl</strong> above with the
+            same workspace and trial count, then click{" "}
+            <strong>Start Sweep</strong> (re-captures activations without
+            re-running completed trials).
+          </Alert>
+        )}
+
         {alert && (
           <Alert severity={alert.severity} onClose={() => setAlert(null)}>
             {alert.message}
@@ -546,7 +571,7 @@ const ParetoExplorerPanel: React.FC<ParetoExplorerPanelProps> = ({
                                   variant={isActive ? "contained" : "outlined"}
                                   color={isActive ? "success" : "info"}
                                   startIcon={<PlayArrowIcon fontSize="small" />}
-                                  disabled={jobRunning || busyTrialId !== null}
+                                  disabled={trialActionsDisabled}
                                   onClick={() => void activateTrial(pt.trial_id)}
                                   sx={{ py: 0.2, px: 0.8, fontSize: "0.7rem" }}
                                 >
@@ -565,7 +590,7 @@ const ParetoExplorerPanel: React.FC<ParetoExplorerPanelProps> = ({
                                   size="small"
                                   variant="outlined"
                                   startIcon={<ScienceIcon fontSize="small" />}
-                                  disabled={jobRunning || busyTrialId !== null}
+                                  disabled={trialActionsDisabled}
                                   onClick={() =>
                                     void handleTestInSandbox(pt.trial_id)
                                   }
@@ -582,7 +607,7 @@ const ParetoExplorerPanel: React.FC<ParetoExplorerPanelProps> = ({
                                   size="small"
                                   variant="outlined"
                                   startIcon={<SaveIcon fontSize="small" />}
-                                  disabled={jobRunning || busyTrialId !== null}
+                                  disabled={trialActionsDisabled}
                                   onClick={() => {
                                     setSaveFolder("");
                                     setSaveModalTrial(pt.trial);

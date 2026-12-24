@@ -117,13 +117,14 @@ const AraStudio: React.FC = () => {
         { credentials: "include", cache: "no-store" },
       );
       if (!res.ok) {
-        setFlexStatus(null);
+        // Keep last known status on transient timeouts (e.g., while flex-cli
+        // solves an L-BFGS trial overlay during /trials/activate).
         return;
       }
       const data = await res.json();
       setFlexStatus(data as FlexAbliterateStatus);
     } catch {
-      setFlexStatus(null);
+      // Keep last known status on transient network errors
     }
   }, []);
 
@@ -190,6 +191,7 @@ const AraStudio: React.FC = () => {
   }, [loadInstances, loadWorkspaces]);
 
   useEffect(() => {
+    setFlexStatus(null);
     if (selectedInstanceId) {
       void loadFlexStatus(selectedInstanceId);
     }

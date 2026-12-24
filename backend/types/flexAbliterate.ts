@@ -89,9 +89,17 @@ export interface FlexModelSwitchState {
   last_result: Record<string, unknown> | null;
 }
 
+export interface FlexSavedSweepSnapshot {
+  saved_at: string;
+  instance_id: string;
+  model_id: string;
+  job: FlexAbliterateJob;
+}
+
 export interface FlexAbliterateStatusWithGateway extends FlexAbliterateStatus {
   instance_id: string;
   switch_state: FlexModelSwitchState | null;
+  last_saved_sweep?: FlexSavedSweepSnapshot | null;
 }
 
 export interface FlexLoraLoadRequest {

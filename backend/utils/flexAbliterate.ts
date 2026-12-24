@@ -1,3 +1,7 @@
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import config from "../config";
 import {
   CandidateEndpoint,
   fetchLiveFlexTelemetry,
@@ -15,13 +19,75 @@ import {
   FlexLoraLoadRequest,
   FlexLoraSaveRequest,
   FlexLoraSelectRequest,
+  FlexSavedSweepSnapshot,
   FlexSweepRequest,
 } from "../types/flexAbliterate";
 
-const STATUS_TIMEOUT_MS = 10000;
+const STATUS_TIMEOUT_MS = 25000;
 const LORA_ACTION_TIMEOUT_MS = 30000;
-const LORA_IO_TIMEOUT_MS = 120000;
+const LORA_IO_TIMEOUT_MS = 300000;
+const TRIAL_ACTIVATE_TIMEOUT_MS = 600000;
 const ACTIVE_JOBS_CACHE_TTL_MS = 2000;
+
+function getLastSweepSnapshotPath(instanceId: string): string {
+  const hash = crypto
+    .createHash("sha256")
+    .update(instanceId)
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(
+    config.flexDatasetsDir,
+    ".last_sweep_runs",
+    `last_sweep_${hash}.json`,
+  );
+}
+
+function saveLastSweepSnapshot(
+  instanceId: string,
+  activeModel: string,
+  job: FlexAbliterateJob,
+): void {
+  try {
+    const filePath = getLastSweepSnapshotPath(instanceId);
+    const dir = path.dirname(filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    if (process.platform !== "win32") {
+      try { fs.chmodSync(dir, 0o777); } catch { /* ignore */ }
+    }
+    const snapshot: FlexSavedSweepSnapshot = {
+      saved_at: new Date().toISOString(),
+      instance_id: instanceId,
+      model_id: job.model_id || activeModel || "",
+      job: {
+        ...job,
+        running: false,
+      },
+    };
+    fs.writeFileSync(filePath, JSON.stringify(snapshot, null, 2), "utf8");
+    if (process.platform !== "win32") {
+      try { fs.chmodSync(filePath, 0o666); } catch { /* ignore */ }
+    }
+  } catch {
+    // Non-fatal snapshot persistence
+  }
+}
+
+function loadLastSweepSnapshot(
+  instanceId: string,
+): FlexSavedSweepSnapshot | null {
+  try {
+    const filePath = getLastSweepSnapshotPath(instanceId);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as FlexSavedSweepSnapshot;
+    if (parsed && parsed.job && Array.isArray(parsed.job.pareto_trials)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 let activeJobsCache: { fetchedAtMs: number; jobs: FlexActiveSweepSummary[] } | null =
   null;
@@ -91,10 +157,22 @@ async function callUpstreamAbliterate(
     }
 
     if (response.ok && options.attachGatewayMeta) {
+      const job = data.job as FlexAbliterateJob | undefined;
+      const activeModel =
+        typeof data.active_model === "string" ? data.active_model : "";
+      if (job && Array.isArray(job.pareto_trials) && job.pareto_trials.length > 0) {
+        saveLastSweepSnapshot(candidate.id, activeModel, job);
+      }
+      const lastSavedSweep =
+        !job || !Array.isArray(job.pareto_trials) || job.pareto_trials.length === 0
+          ? loadLastSweepSnapshot(candidate.id)
+          : null;
+
       data = {
         ...data,
         instance_id: candidate.id,
         switch_state: getFlexModelSwitchState(candidate.id),
+        last_saved_sweep: lastSavedSweep,
       };
     }
 
@@ -281,7 +359,7 @@ export async function activateFlexTrial(
   return callUpstreamAbliterate(candidate, "/trials/activate", {
     method: "POST",
     body,
-    timeoutMs: LORA_IO_TIMEOUT_MS,
+    timeoutMs: TRIAL_ACTIVATE_TIMEOUT_MS,
     attachGatewayMeta: true,
     refreshTelemetryOnOk: true,
   });
