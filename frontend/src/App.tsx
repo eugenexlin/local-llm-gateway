@@ -18,6 +18,7 @@ import AraStudio from "./pages/AraStudio";
 import Models from "./pages/Models";
 import ChatPage from "./pages/ChatPage";
 import ImageStudio from "./pages/ImageStudio";
+import PhotoEditorPage from "./pages/PhotoEditorPage";
 import Login from "./pages/Login";
 import AuthCallback from "./pages/AuthCallback";
 import MainLayout from "./components/layout/MainLayout";
@@ -138,6 +139,7 @@ function AppContent() {
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/images" element={<ImageStudio />} />
           <Route path="/images/view/:assetId" element={<ImageStudio />} />
+          <Route path="/images/edit/:assetId" element={<PhotoEditorPage />} />
         </Route>
         <Route path="*" element={<NotFoundRoute />} />
       </Routes>

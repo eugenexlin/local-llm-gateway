@@ -11,6 +11,7 @@ import {
 } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
+import AutoFixNormalIcon from "@mui/icons-material/AutoFixNormal";
 import BrushIcon from "@mui/icons-material/Brush";
 import DeleteForeverIcon from "@mui/icons-material/DeleteForever";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
@@ -29,6 +30,7 @@ interface PhotoViewerTopBarProps {
   chromeVisible: boolean;
   hasPrompt: boolean;
   onClose: () => void;
+  onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
   onPaintMaskAsset: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
@@ -56,6 +58,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   chromeVisible,
   hasPrompt,
   onClose,
+  onPhotoToolsAsset,
   onEditAsset,
   onPaintMaskAsset,
   onReuseParams,
@@ -122,6 +125,17 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
       {/* Desktop inline secondary actions (tucked into ... menu on narrow/mobile screens) */}
       {!isNarrow && !isDeleted && (
         <>
+          {onPhotoToolsAsset && (
+            <Tooltip title="Magic Eraser & Photo Tools">
+              <IconButton
+                onClick={() => onPhotoToolsAsset(asset)}
+                sx={{ color: "#fff" }}
+                aria-label="Magic Eraser and Photo Tools"
+              >
+                <AutoFixNormalIcon />
+              </IconButton>
+            </Tooltip>
+          )}
           <Tooltip title="Edit / Use as reference">
             <IconButton
               onClick={() => onEditAsset(asset)}
@@ -224,6 +238,19 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
             onClose={() => setMoreAnchor(null)}
             sx={{ zIndex: 1560 }}
           >
+            {!isDeleted && onPhotoToolsAsset && (
+              <MenuItem
+                onClick={() => {
+                  setMoreAnchor(null);
+                  onPhotoToolsAsset(asset);
+                }}
+              >
+                <ListItemIcon>
+                  <AutoFixNormalIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText primary="Magic Eraser & Photo Tools" />
+              </MenuItem>
+            )}
             {!isDeleted && (
               <MenuItem
                 onClick={() => {

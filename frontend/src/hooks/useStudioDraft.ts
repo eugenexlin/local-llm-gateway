@@ -49,8 +49,8 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
   );
   const [refImages, setRefImages] = useState<RefImageItem[]>([]);
   const [paintedMaskDataUrl, setPaintedMaskDataUrl] = useState<string | null>(null);
-  const [maskDilate, setMaskDilate] = useState(0);
-  const [maskFeather, setMaskFeather] = useState(0);
+  const [maskDilate, setMaskDilate] = useState(8);
+  const [maskFeather, setMaskFeather] = useState(16);
 
   useEffect(() => {
     if (imageModels.length > 0 && (!model || !imageModels.some((m) => m.name === model))) {

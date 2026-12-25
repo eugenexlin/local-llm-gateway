@@ -11,9 +11,9 @@ interface UseServerImageJobsOptions {
   cancelServerJobApi: (
     jobId: string,
   ) => Promise<{ job: ImageJobSnapshot; gatewayRequestId: string | null }>;
-  onAssetsProduced: (assets: GalleryAsset[]) => void;
-  onJobCompleted: (job: ImageJobSnapshot) => void;
-  onJobFailed: (message: string) => void;
+  onAssetsProduced?: (assets: GalleryAsset[]) => void;
+  onJobCompleted?: (job: ImageJobSnapshot) => void;
+  onJobFailed?: (message: string) => void;
 }
 
 const POLL_MS = 1100;
@@ -48,7 +48,7 @@ export function useServerImageJobs({
       }
     }
     if (fresh.length > 0) {
-      callbacksRef.current.onAssetsProduced(fresh);
+      callbacksRef.current.onAssetsProduced?.(fresh);
     }
   }, []);
 
@@ -75,10 +75,10 @@ export function useServerImageJobs({
         if (finished) {
           emitNewAssets(finished);
           if (finished.status === "completed") {
-            callbacksRef.current.onJobCompleted(finished);
+            callbacksRef.current.onJobCompleted?.(finished);
           } else if (finished.status === "failed" && finished.error) {
             setJobError(finished.error);
-            callbacksRef.current.onJobFailed(finished.error);
+            callbacksRef.current.onJobFailed?.(finished.error);
           }
         }
       } else {

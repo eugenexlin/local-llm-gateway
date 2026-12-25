@@ -122,9 +122,11 @@ const ImageStudio: React.FC = () => {
 
   const handleServerJobCompleted = useCallback(
     async (job: ImageJobSnapshot) => {
-      const targetId = job.assets[job.assets.length - 1]?.assetId;
+      const targetAsset = job.assets[job.assets.length - 1];
+      const targetId = targetAsset?.assetId;
       if (feed.trashTabRef.current) feed.setTrashTab(false);
       const fresh = await feed.fetchGallery(0, false, false, true);
+
       const targetIdx = targetId ? fresh.findIndex((a) => a.assetId === targetId) : 0;
 
       const openViewer = targetIdx >= 0 && targetId;
@@ -257,6 +259,7 @@ const ImageStudio: React.FC = () => {
                     mask: draft.paintedMaskDataUrl,
                     mask_dilate_px: draft.maskDilate,
                     mask_feather_px: draft.maskFeather,
+                    inpaint_mode: "auto" as const,
                   }
                 : {}),
             }
@@ -518,6 +521,9 @@ const ImageStudio: React.FC = () => {
           currentIndex={feed.viewerIndex!}
           onChangeIndex={navigateToIndex}
           onClose={closeViewer}
+          onPhotoToolsAsset={(asset) => {
+            navigate(`/images/edit/${asset.assetId}`, { state: { asset } });
+          }}
           onEditAsset={(asset) => {
             closeViewer();
             draft.setRefImages([assetToRef(asset)]);

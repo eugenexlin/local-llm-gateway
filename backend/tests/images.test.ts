@@ -517,5 +517,54 @@ describe("/api/images routes", () => {
         }),
       );
     });
+
+    it("allows empty prompt for Magic Eraser jobs and forwards inpaint_mode + shadow flag", async () => {
+      const startRes = await makeRequest(app, port, "POST", "/api/images/jobs", {
+        kind: "edit",
+        model: "flux2-dev",
+        prompt: "",
+        images: ["data:image/png;base64,iVBORw0KGgo="],
+        mask: "data:image/png;base64,iVBORw0KGgo=",
+        inpaint_mode: "erase",
+        expand_mask_for_shadows: true,
+        max_dim: 1280,
+        mask_dilate_px: 8,
+        mask_feather_px: 16,
+        count: 1,
+        randomize: true,
+      });
+      expect(startRes.statusCode).toBe(202);
+
+      let finalJob: any = null;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const listRes = await makeRequest(app, port, "GET", "/api/images/jobs");
+        finalJob = listRes.json.jobs.find((j: any) => j.jobId === startRes.json.job.jobId);
+        if (finalJob?.status === "completed") break;
+      }
+
+      expect(finalJob?.status).toBe("completed");
+      expect(lastUpstreamBody.inpaint_mode).toBe("erase");
+      expect(lastUpstreamBody.expand_mask_for_shadows).toBe(true);
+      expect(lastUpstreamBody.max_dim).toBe(1280);
+    });
+  });
+
+  describe("GET /api/images/capabilities", () => {
+    it("returns 401 without auth", async () => {
+      const { statusCode } = await makeRequest(app, port, "GET", "/api/images/capabilities", undefined, "");
+      expect(statusCode).toBe(401);
+    });
+
+    it("reports image capabilities and unavailable auxiliary vision tools cleanly", async () => {
+      const res = await makeRequest(app, port, "GET", "/api/images/capabilities");
+      expect(res.statusCode).toBe(200);
+      expect(res.json.hasImageModel).toBe(true);
+      expect(res.json.magicEraser.available).toBe(true);
+      expect(res.json.segment.available).toBe(false);
+      expect(typeof res.json.segment.reason).toBe("string");
+      expect(res.json.cutout.available).toBe(false);
+      expect(typeof res.json.cutout.reason).toBe("string");
+    });
   });
 });

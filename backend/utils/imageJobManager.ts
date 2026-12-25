@@ -7,6 +7,7 @@ import {
 import { saveMediaAsset } from "./mediaStore";
 
 export type ImageJobKind = "generate" | "edit";
+export type InpaintMode = "auto" | "crop_stitch" | "erase" | "full";
 export type ImageJobStatus =
   | "queued"
   | "running"
@@ -80,6 +81,10 @@ export interface StartImageJobInput {
   resolvedMask?: string;
   maskDilatePx?: number;
   maskFeatherPx?: number;
+  inpaintMode?: InpaintMode;
+  expandMaskForShadows?: boolean;
+  maxDim?: number;
+  cropPadding?: number;
   executeUpstream: (
     path: string,
     body: Record<string, unknown>,
@@ -201,6 +206,10 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
           if (input.resolvedMask !== undefined) body.mask = input.resolvedMask;
           if (input.maskDilatePx !== undefined) body.mask_dilate_px = input.maskDilatePx;
           if (input.maskFeatherPx !== undefined) body.mask_feather_px = input.maskFeatherPx;
+          if (input.inpaintMode !== undefined) body.inpaint_mode = input.inpaintMode;
+          if (input.expandMaskForShadows !== undefined) body.expand_mask_for_shadows = input.expandMaskForShadows;
+          if (input.maxDim !== undefined) body.max_dim = input.maxDim;
+          if (input.cropPadding !== undefined) body.crop_padding = input.cropPadding;
         }
         if (input.steps !== undefined) body.steps = input.steps;
         if (input.guidanceScale !== undefined) body.guidance_scale = input.guidanceScale;
@@ -250,6 +259,11 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
                   ? {
                       mask_dilate_px: input.maskDilatePx,
                       mask_feather_px: input.maskFeatherPx,
+                      ...(input.inpaintMode ? { inpaint_mode: input.inpaintMode } : {}),
+                      ...(input.expandMaskForShadows !== undefined
+                        ? { expand_mask_for_shadows: input.expandMaskForShadows }
+                        : {}),
+                      ...(input.maxDim !== undefined ? { max_dim: input.maxDim } : {}),
                       refCount: input.resolvedImages?.length ?? 0,
                     }
                   : {}),

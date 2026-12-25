@@ -12,7 +12,9 @@ import {
   cancelImageJobForUser,
   listImageJobsForUser,
   startImageJob,
+  type InpaintMode,
 } from "../utils/imageJobManager";
+import { getAggregatedVisionCapabilities } from "../utils/flexTelemetry";
 import {
   saveMediaAsset,
   getMediaAssetForUser,
@@ -181,6 +183,26 @@ function decodeBase64(b64: string): Buffer | null {
   }
 }
 
+const VALID_INPAINT_MODES = new Set<InpaintMode>(["auto", "crop_stitch", "erase", "full"]);
+const DEFAULT_MAGIC_ERASER_PROMPT =
+  "Remove the masked region cleanly and continue only the immediate surrounding background seamlessly in the exact same style, color, and texture, without adding any new objects or scenery.";
+
+function parseInpaintMode(raw: unknown): InpaintMode | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase() as InpaintMode;
+  return VALID_INPAINT_MODES.has(v) ? v : undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* GET /api/images/capabilities — Discovered photo/vision tools        */
+/* ------------------------------------------------------------------ */
+
+router.get("/capabilities", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+  return res.json(getAggregatedVisionCapabilities());
+});
+
 /* ------------------------------------------------------------------ */
 /* POST /api/images/generations                                        */
 /* ------------------------------------------------------------------ */
@@ -347,6 +369,10 @@ router.post(
         mask,
         mask_dilate_px,
         mask_feather_px,
+        inpaint_mode,
+        expand_mask_for_shadows,
+        max_dim,
+        crop_padding,
         prompt,
         steps,
         guidance_scale,
@@ -360,15 +386,22 @@ router.post(
         model?: string;
         images?: (string | { assetId?: string; dataUrl?: string })[];
         mask?: string;
+        inpaint_mode?: string;
+        expand_mask_for_shadows?: boolean;
+        max_dim?: number;
+        crop_padding?: number;
         prompt?: string;
         negative_prompt?: string;
         conversationId?: string | null;
         key_id?: string;
       };
 
-      if (!prompt || typeof prompt !== "string") {
+      const parsedInpaintMode = parseInpaintMode(inpaint_mode);
+      const rawPrompt = typeof prompt === "string" ? prompt.trim() : "";
+      if (!rawPrompt && parsedInpaintMode !== "erase") {
         return res.status(400).json({ error: "`prompt` is required" });
       }
+      const effectivePrompt = rawPrompt || DEFAULT_MAGIC_ERASER_PROMPT;
 
       const resolved = selectImageModel(model as string | undefined);
       if (!resolved) {
@@ -414,12 +447,22 @@ router.post(
       // Build upstream body
       const upstreamBody: Record<string, unknown> = {
         model: resolved.modelName,
-        prompt,
+        prompt: effectivePrompt,
         images: resolvedImages.length > 0 ? resolvedImages : undefined,
       };
       if (resolvedMask !== undefined) upstreamBody.mask = resolvedMask;
       if (mask_dilate_px !== undefined) upstreamBody.mask_dilate_px = mask_dilate_px;
       if (mask_feather_px !== undefined) upstreamBody.mask_feather_px = mask_feather_px;
+      if (parsedInpaintMode !== undefined) upstreamBody.inpaint_mode = parsedInpaintMode;
+      if (typeof expand_mask_for_shadows === "boolean") {
+        upstreamBody.expand_mask_for_shadows = expand_mask_for_shadows;
+      }
+      if (typeof max_dim === "number" && Number.isFinite(max_dim) && max_dim >= 256) {
+        upstreamBody.max_dim = Math.min(2048, Math.round(max_dim));
+      }
+      if (typeof crop_padding === "number" && Number.isFinite(crop_padding) && crop_padding > 1) {
+        upstreamBody.crop_padding = crop_padding;
+      }
       if (steps !== undefined) upstreamBody.steps = steps;
       if (guidance_scale !== undefined) upstreamBody.guidance_scale = guidance_scale;
       if (seed !== undefined) upstreamBody.seed = seed;
@@ -464,7 +507,7 @@ router.post(
           width: json.width ?? null,
           height: json.height ?? null,
           metadata: {
-            prompt,
+            prompt: effectivePrompt,
             ...(negative_prompt ? { negative_prompt } : {}),
             model: resolved.modelName,
             steps,
@@ -474,6 +517,7 @@ router.post(
             lora_scale,
             mask_dilate_px,
             mask_feather_px,
+            ...(parsedInpaintMode ? { inpaint_mode: parsedInpaintMode } : {}),
             refCount: resolvedImages.length,
             timings_ms: json.timings_ms,
           },
@@ -552,6 +596,10 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       mask,
       mask_dilate_px,
       mask_feather_px,
+      inpaint_mode,
+      expand_mask_for_shadows,
+      max_dim,
+      crop_padding,
     } = req.body as Record<string, unknown> & {
       kind?: "generate" | "edit";
       model?: string;
@@ -570,11 +618,18 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       mask?: string | { assetId?: string };
       mask_dilate_px?: number;
       mask_feather_px?: number;
+      inpaint_mode?: string;
+      expand_mask_for_shadows?: boolean;
+      max_dim?: number;
+      crop_padding?: number;
     };
 
-    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+    const parsedInpaintMode = parseInpaintMode(inpaint_mode);
+    const rawPrompt = typeof prompt === "string" ? prompt.trim() : "";
+    if (!rawPrompt && parsedInpaintMode !== "erase") {
       return res.status(400).json({ error: "`prompt` is required" });
     }
+    const effectivePrompt = rawPrompt || DEFAULT_MAGIC_ERASER_PROMPT;
 
     const resolved = selectImageModel(model);
     if (!resolved) {
@@ -622,7 +677,7 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       kind: effectiveKind,
       modelName: resolved.modelName,
       baseUrl: resolved.baseUrl,
-      prompt: prompt.trim(),
+      prompt: effectivePrompt,
       negativePrompt: typeof negative_prompt === "string" ? negative_prompt : undefined,
       width: typeof width === "number" ? width : undefined,
       height: typeof height === "number" ? height : undefined,
@@ -637,6 +692,14 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       resolvedMask,
       maskDilatePx: typeof mask_dilate_px === "number" ? mask_dilate_px : undefined,
       maskFeatherPx: typeof mask_feather_px === "number" ? mask_feather_px : undefined,
+      inpaintMode: parsedInpaintMode,
+      expandMaskForShadows: typeof expand_mask_for_shadows === "boolean" ? expand_mask_for_shadows : undefined,
+      maxDim: typeof max_dim === "number" && Number.isFinite(max_dim) && max_dim >= 256
+        ? Math.min(2048, Math.round(max_dim))
+        : undefined,
+      cropPadding: typeof crop_padding === "number" && Number.isFinite(crop_padding) && crop_padding > 1
+        ? crop_padding
+        : undefined,
       executeUpstream: (upstreamPath, body, gatewayRequestId, signal) =>
         proxyImageRequest(
           resolved.baseUrl,
@@ -832,6 +895,44 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
   } catch (error) {
     console.error("Error listing image gallery:", error);
     res.status(500).json({ error: "Failed to list images" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* GET /api/images/asset/:assetId — Single asset metadata              */
+/* ------------------------------------------------------------------ */
+
+router.get("/asset/:assetId", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const assetId = Array.isArray(req.params.assetId)
+      ? req.params.assetId[0]
+      : req.params.assetId;
+    const found = getMediaAssetForUser(assetId, userId);
+    if (!found) {
+      return res.status(404).json({ error: "Image asset not found" });
+    }
+    const { asset } = found;
+    return res.json({
+      asset: {
+        assetId: asset.id,
+        url: asset.url,
+        kind: asset.kind,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        sizeBytes: asset.sizeBytes,
+        createdAt: asset.createdAt,
+        deletedAt: asset.deletedAt,
+        conversationId: asset.conversationId,
+        metadata: asset.metadata,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching image asset metadata:", error);
+    return res.status(500).json({ error: "Failed to load image asset" });
   }
 });
 

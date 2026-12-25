@@ -76,7 +76,7 @@ app.use(cors({
   },
   credentials: true
 }));
-const bodyLimit = process.env.MAX_BODY_SIZE || '50mb';
+const bodyLimit = process.env.MAX_BODY_SIZE || '100mb';
 app.use(cookieParser());
 app.use(express.json({ limit: bodyLimit }));
 app.use(express.urlencoded({ limit: bodyLimit, extended: true }));

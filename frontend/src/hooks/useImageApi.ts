@@ -22,13 +22,27 @@ export interface ImageGenerationParams {
   conversationId?: string;
 }
 
+export type InpaintMode = "auto" | "crop_stitch" | "erase" | "full";
+
+export interface VisionCapabilities {
+  hasImageModel: boolean;
+  inpaintCropStitch: { available: boolean; maxOutputDim?: number; reason?: string };
+  magicEraser: { available: boolean; shadowAware: boolean; reason?: string };
+  segment: { available: boolean; model?: string; reason?: string };
+  cutout: { available: boolean; model?: string; reason?: string };
+}
+
 export interface ImageEditParams {
   model: string;
   images: (string | { assetId?: string; dataUrl?: string })[];
   mask?: string;
   mask_dilate_px?: number;
   mask_feather_px?: number;
-  prompt: string;
+  inpaint_mode?: InpaintMode;
+  expand_mask_for_shadows?: boolean;
+  max_dim?: number;
+  crop_padding?: number;
+  prompt?: string;
   steps?: number;
   guidance_scale?: number;
   seed?: number;
@@ -82,6 +96,10 @@ export interface StartServerJobParams {
   mask?: string;
   mask_dilate_px?: number;
   mask_feather_px?: number;
+  inpaint_mode?: InpaintMode;
+  expand_mask_for_shadows?: boolean;
+  max_dim?: number;
+  crop_padding?: number;
 }
 
 export interface ImageResultAsset {
@@ -285,6 +303,15 @@ export function useImageApi() {
     [],
   );
 
+  const getAsset = useCallback(async (assetId: string): Promise<GalleryAsset> => {
+    const res = await request<{ asset: GalleryAsset }>(`${API_BASE}/asset/${encodeURIComponent(assetId)}`);
+    return res.asset;
+  }, []);
+
+  const getCapabilities = useCallback(async (): Promise<VisionCapabilities> => {
+    return request<VisionCapabilities>(`${API_BASE}/capabilities`);
+  }, []);
+
   return useMemo(
     () => ({
       generating,
@@ -301,6 +328,8 @@ export function useImageApi() {
       listJobs,
       startJob,
       cancelServerJob,
+      getAsset,
+      getCapabilities,
     }),
     [
       generating,
@@ -317,6 +346,8 @@ export function useImageApi() {
       listJobs,
       startJob,
       cancelServerJob,
+      getAsset,
+      getCapabilities,
     ],
   );
 }

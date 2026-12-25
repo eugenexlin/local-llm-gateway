@@ -1006,6 +1006,107 @@ export function startFlexTelemetryPolling(): void {
   }, DISCOVERY_INTERVAL_MS);
 }
 
+export interface AggregatedVisionCapabilities {
+  hasImageModel: boolean;
+  inpaintCropStitch: { available: boolean; maxOutputDim?: number; reason?: string };
+  magicEraser: { available: boolean; shadowAware: boolean; reason?: string };
+  segment: { available: boolean; model?: string; reason?: string };
+  cutout: { available: boolean; model?: string; reason?: string };
+}
+
+/**
+ * Aggregates vision tool capabilities across all online flex-rocm-inference instances
+ * and configured image models. Auxiliary vision models (SAM 2.1, BiRefNet) stay hidden
+ * from the user-facing model dropdown and are discovered purely as capabilities here.
+ */
+export function getAggregatedVisionCapabilities(): AggregatedVisionCapabilities {
+  const modelInfo = getModelInfo();
+  const hasImageModel = getServers().some((s) =>
+    s.models.some((m) => modelInfo[m.name]?.type === "image"),
+  );
+
+  let cropAvailable = false;
+  let cropMaxDim: number | undefined;
+  let eraseAvailable = false;
+  let eraseShadowAware = false;
+  let segAvailable = false;
+  let segModel: string | undefined;
+  let segReason: string | undefined;
+  let cutAvailable = false;
+  let cutModel: string | undefined;
+  let cutReason: string | undefined;
+  let sawAnyOnlineFlex = false;
+
+  for (const inst of trackedInstances.values()) {
+    if (!inst.online || !inst.latestSnapshot) continue;
+    sawAnyOnlineFlex = true;
+    const vt = inst.latestSnapshot.vision_tools;
+    if (!vt) continue;
+
+    if (vt.inpaint_crop_stitch?.available) {
+      cropAvailable = true;
+      if (typeof vt.inpaint_crop_stitch.max_output_dim === "number") {
+        cropMaxDim = Math.max(cropMaxDim ?? 0, vt.inpaint_crop_stitch.max_output_dim);
+      }
+    }
+    if (vt.magic_eraser?.available) {
+      eraseAvailable = true;
+      if (vt.magic_eraser.shadow_aware) eraseShadowAware = true;
+    }
+    if (vt.segment?.available) {
+      segAvailable = true;
+      segModel = vt.segment.model || segModel;
+    } else if (vt.segment?.reason && !segReason) {
+      segReason = vt.segment.reason;
+    }
+    if (vt.cutout?.available) {
+      cutAvailable = true;
+      cutModel = vt.cutout.model || cutModel;
+    } else if (vt.cutout?.reason && !cutReason) {
+      cutReason = vt.cutout.reason;
+    }
+  }
+
+  // Fallback: Magic Eraser can run on any configured image model (gateway supplies a default
+  // removal prompt if empty), while full-res 4K Crop-and-Stitch requires a flex server reporting vision_tools.
+  const canRunImage = hasImageModel;
+  const cropAvailableEffective = canRunImage && (cropAvailable || !sawAnyOnlineFlex);
+  return {
+    hasImageModel,
+    inpaintCropStitch: {
+      available: cropAvailableEffective,
+      ...(cropMaxDim ? { maxOutputDim: cropMaxDim } : {}),
+      ...(!canRunImage
+        ? { reason: "No image model is configured on any connected server." }
+        : !cropAvailableEffective
+          ? {
+              reason:
+                "Connected flex-rocm-inference server does not report full-res Crop-and-Stitch yet. Rebuild and restart flex-cli to enable 4K lossless stitching.",
+            }
+          : {}),
+    },
+    magicEraser: {
+      available: canRunImage,
+      shadowAware: eraseShadowAware || !sawAnyOnlineFlex,
+      ...(!canRunImage ? { reason: "No image model is configured on any connected server." } : {}),
+    },
+    segment: {
+      available: segAvailable,
+      ...(segModel ? { model: segModel } : {}),
+      ...(!segAvailable
+        ? { reason: segReason || "Smart Select unavailable — no connected server provides a segmentation model (SAM 2.1)." }
+        : {}),
+    },
+    cutout: {
+      available: cutAvailable,
+      ...(cutModel ? { model: cutModel } : {}),
+      ...(!cutAvailable
+        ? { reason: cutReason || "Subject Cutout unavailable — no connected server provides a cutout model (BiRefNet)." }
+        : {}),
+    },
+  };
+}
+
 export function stopFlexTelemetryPolling(): void {
   pollingActive = false;
   if (pollTimer) {

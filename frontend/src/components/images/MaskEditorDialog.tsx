@@ -47,6 +47,7 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cursorRef = useRef<HTMLDivElement | null>(null);
 
   const [tool, setTool] = useState<MaskToolMode>("brush");
   const [brushRadius, setBrushRadius] = useState(0.06);
@@ -58,7 +59,6 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [spacePanning, setSpacePanning] = useState(false);
-  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const strokeRef = useRef({
@@ -102,7 +102,6 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
     width,
     height,
     initialMaskDataUrl,
-    previewMaskOnly,
     brushRadius,
     tool,
     displayCanvasRef,
@@ -221,9 +220,12 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
   };
 
   const onViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "mouse") {
+    if (e.pointerType === "mouse" && cursorRef.current) {
       const vpRect = viewportRef.current?.getBoundingClientRect();
-      if (vpRect) setCursorPos({ x: e.clientX - vpRect.left, y: e.clientY - vpRect.top });
+      if (vpRect) {
+        cursorRef.current.style.transform = `translate3d(${e.clientX - vpRect.left}px, ${e.clientY - vpRect.top}px, 0) translate(-50%, -50%)`;
+        cursorRef.current.style.opacity = "1";
+      }
     }
     if (pointersRef.current.has(e.pointerId)) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -348,7 +350,9 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
           onPointerMove={onViewportPointerMove}
           onPointerUp={endPointer}
           onPointerCancel={endPointer}
-          onPointerLeave={() => setCursorPos(null)}
+          onPointerLeave={() => {
+            if (cursorRef.current) cursorRef.current.style.opacity = "0";
+          }}
           onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => {
             e.preventDefault();
@@ -371,42 +375,66 @@ const MaskEditorDialog: React.FC<MaskEditorDialogProps> = ({
 
           <Box
             sx={{
+              position: "relative",
+              width: fitDims.w,
+              height: fitDims.h,
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
               transformOrigin: "center center",
               lineHeight: 0,
               boxShadow: "0 8px 32px rgba(0, 0, 0, 0.55)",
               borderRadius: "2px",
               overflow: "hidden",
+              bgcolor: "#000000",
+              display: canvas.ready ? "block" : "none",
             }}
           >
+            <img
+              src={sourceUrl}
+              alt=""
+              draggable={false}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                display: "block",
+                pointerEvents: "none",
+                visibility: previewMaskOnly ? "hidden" : "visible",
+              }}
+            />
             <canvas
               ref={displayCanvasRef}
               style={{
-                width: fitDims.w,
-                height: fitDims.h,
-                display: canvas.ready ? "block" : "none",
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                display: "block",
+                opacity: previewMaskOnly ? 1 : 0.54,
+                filter: previewMaskOnly ? "brightness(0) invert(1)" : "none",
               }}
             />
           </Box>
 
-          {cursorPos && !effectivePan && canvas.ready && (
-            <Box
-              aria-hidden="true"
-              sx={{
-                position: "absolute",
-                left: cursorPos.x,
-                top: cursorPos.y,
-                width: brushDisplayDiameter,
-                height: brushDisplayDiameter,
-                transform: "translate(-50%, -50%)",
-                borderRadius: "50%",
-                border: "1.5px solid",
-                borderColor: tool === "eraser" ? "#f87171" : "#ffffff",
-                boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
-                pointerEvents: "none",
-              }}
-            />
-          )}
+          <Box
+            ref={cursorRef}
+            aria-hidden="true"
+            sx={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: brushDisplayDiameter,
+              height: brushDisplayDiameter,
+              borderRadius: "50%",
+              border: "1.5px solid",
+              borderColor: tool === "eraser" ? "#f87171" : "#ffffff",
+              boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
+              pointerEvents: "none",
+              opacity: 0,
+              visibility: !effectivePan && canvas.ready ? "visible" : "hidden",
+              willChange: "transform",
+            }}
+          />
         </Box>
 
         <Box sx={{ px: 2, py: 0.75, textAlign: "center", borderTop: "1px solid", borderColor: "divider" }}>

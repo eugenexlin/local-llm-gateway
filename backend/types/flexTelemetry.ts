@@ -202,6 +202,21 @@ export interface FlexRegisteredModel {
   parked_kv_ssd_mb?: number;
 }
 
+export interface FlexVisionToolEntry {
+  available: boolean;
+  model?: string;
+  max_output_dim?: number;
+  shadow_aware?: boolean;
+  reason?: string;
+}
+
+export interface FlexVisionTools {
+  inpaint_crop_stitch?: FlexVisionToolEntry;
+  magic_eraser?: FlexVisionToolEntry;
+  segment?: FlexVisionToolEntry;
+  cutout?: FlexVisionToolEntry;
+}
+
 export interface FlexTelemetrySnapshot {
   timestamp_ms: number;
   uptime_sec: number;
@@ -221,6 +236,7 @@ export interface FlexTelemetrySnapshot {
   image_generation?: FlexImageGenerationProgress;
   queue_and_concurrency: FlexQueueConcurrency;
   jobs?: FlexRawJob[];
+  vision_tools?: FlexVisionTools;
   performance: FlexPerformance;
   registered_models: FlexRegisteredModel[];
 }
