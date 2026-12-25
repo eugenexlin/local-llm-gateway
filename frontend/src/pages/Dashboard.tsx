@@ -10,7 +10,7 @@ function Dashboard() {
       <Box
         sx={{ textAlign: isMobile ? "center" : "start", paddingBottom: "16px" }}
       >
-        <Typography variant="h5">Usage Stats</Typography>
+        <Typography variant="h5">Chat Usage</Typography>
       </Box>
       <DashboardStats />
     </>

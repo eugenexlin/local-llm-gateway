@@ -23,6 +23,11 @@ export interface ChatSettings {
   selectedModel: string;
 }
 
+export interface ModelOption {
+  name: string;
+  displayName?: string;
+}
+
 export interface ChatMessageItem {
   role: "user" | "assistant" | "system";
   content: string;
@@ -103,7 +108,7 @@ interface ChatContextType {
   setIncludeReasoningInContext: (b: boolean) => void;
   chatSettings: ChatSettings;
   setChatSettings: (settings: Partial<ChatSettings>) => void;
-  availableModels: string[];
+  availableModels: ModelOption[];
   sendMessage: (content: string, attachments?: ChatMessageItem["attachments"]) => void;
   generateImageInline: (opts: { prompt: string; conversationId?: string; model?: string } & Record<string, unknown>) => Promise<void>;
   editImageInline: (opts: { images: any[]; prompt: string; mask?: string; conversationId?: string } & Record<string, unknown>) => Promise<void>;
@@ -232,7 +237,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     });
 
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
   const [modelInfo, setModelInfo] = useState<
     Record<string, { contextLength?: number | null }>
   >({});
@@ -248,6 +253,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             name: string;
             models: Array<{
               name: string;
+              displayName?: string;
               type?: string;
               loras?: string[];
               contextLength?: number | null;
@@ -256,7 +262,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           const allModels = data.flatMap((s) => s.models);
           const chatModels = allModels
             .filter((m) => m.type !== "image")
-            .map((m) => m.name);
+            .map((m) => ({ name: m.name, displayName: m.displayName }));
           setAvailableModels(chatModels);
           const info: Record<string, { contextLength?: number | null }> = {};
           allModels.forEach((m) => {
@@ -265,9 +271,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           setModelInfo(info);
           if (chatModels.length > 0) {
             setChatSettingsState((prev) =>
-              chatModels.includes(prev.selectedModel)
+              chatModels.some((model) => model.name === prev.selectedModel)
                 ? prev
-                : { ...prev, selectedModel: chatModels[0] },
+                : { ...prev, selectedModel: chatModels[0].name },
             );
           }
         }

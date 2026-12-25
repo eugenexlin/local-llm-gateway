@@ -38,6 +38,7 @@ type ModelType = "chat" | "image" | "unknown";
 interface ModelRow {
   serverName: string;
   name: string;
+  displayName?: string;
   url: string;
   type: ModelType;
   contextLength?: number | null;
@@ -126,6 +127,7 @@ const Models: React.FC = () => {
         return {
           serverName: server.name,
           name: m.name,
+          displayName: m.displayName,
           url: m.url,
           type: normalizeType(m.type ?? mh?.type),
           contextLength: m.contextLength ?? mh?.contextLength,
@@ -173,6 +175,7 @@ const Models: React.FC = () => {
         const q = search.toLowerCase();
         return (
           m.name.toLowerCase().includes(q) ||
+          (m.displayName || "").toLowerCase().includes(q) ||
           (m.provider || "").toLowerCase().includes(q) ||
           (m.ownedBy || "").toLowerCase().includes(q) ||
           server.name.toLowerCase().includes(q)
@@ -494,9 +497,20 @@ const Models: React.FC = () => {
                         />
                       </Tooltip>
 
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {model.name}
-                      </Typography>
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {model.displayName || model.name}
+                        </Typography>
+                        {model.displayName && model.displayName !== model.name && (
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ fontFamily: "monospace", display: "block" }}
+                          >
+                            {model.name}
+                          </Typography>
+                        )}
+                      </Box>
 
                       {/* Image / Chat pill */}
                       <Chip

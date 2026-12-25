@@ -5,6 +5,8 @@ import { Request } from "express";
 
 export interface ModelConfig {
   name: string;
+  /** Optional UI label; name remains the canonical upstream model ID. */
+  displayName?: string;
   url: string;
 }
 

@@ -116,6 +116,7 @@ export interface InsightsConfig {
 // Server config types
 export interface ModelConfig {
   name: string;
+  displayName?: string;
   url: string;
   type?: 'chat' | 'image' | string;
   loras?: string[];

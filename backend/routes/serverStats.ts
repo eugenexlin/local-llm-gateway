@@ -67,6 +67,7 @@ router.get("/config", (req: Request, res: Response) => {
     baseUrl: s.baseUrl || null,
     models: s.models.map(m => ({
       name: m.name,
+      displayName: m.displayName,
       url: m.url,
       ...(modelInfo[m.name] || {}),
     })),

@@ -55,7 +55,7 @@ function PublicRoute({ children }: PublicRouteProps) {
     );
   }
 
-  return user ? <Navigate to="/dashboard" replace /> : children;
+  return user ? <Navigate to="/chat" replace /> : children;
 }
 
 function RootRoute({ children }: { children: React.ReactNode }) {
@@ -84,7 +84,7 @@ function NotFoundRoute() {
   }
 
   return user ? (
-    <Navigate to="/dashboard" replace />
+    <Navigate to="/chat" replace />
   ) : (
     <Navigate to="/login" replace />
   );
@@ -128,8 +128,8 @@ function AppContent() {
             </PrivateRoute>
           }
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={<Dashboard />} />
+          <Route index element={<Navigate to="/chat" replace />} />
+          <Route path="/usage" element={<Dashboard />} />
           <Route path="/api-keys" element={<APIKeys />} />
           <Route path="/server-stats" element={<ServerStats />} />
           <Route path="/flex-telemetry" element={<FlexTelemetry />} />

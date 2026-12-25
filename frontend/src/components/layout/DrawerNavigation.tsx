@@ -9,9 +9,13 @@ import {
   useTheme,
   Tooltip,
   IconButton,
+  Menu,
+  MenuItem,
+  ListItemIcon,
+  ListItemText,
 } from "@mui/material";
-import DashboardIcon from "@mui/icons-material/Dashboard";
 import KeyIcon from "@mui/icons-material/Key";
+import BarChartIcon from "@mui/icons-material/BarChart";
 import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
 import MemoryIcon from "@mui/icons-material/Memory";
 import ScienceIcon from "@mui/icons-material/Science";
@@ -21,6 +25,7 @@ import ImageIcon from "@mui/icons-material/Image";
 import MenuIcon from "@mui/icons-material/Menu";
 import LogoutIcon from "@mui/icons-material/Logout";
 import SettingsIcon from "@mui/icons-material/Settings";
+import TuneIcon from "@mui/icons-material/Tune";
 import KeyboardArrowLeftIcon from "@mui/icons-material/KeyboardArrowLeft";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -101,23 +106,72 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
     }
   };
 
+  const [advancedAnchor, setAdvancedAnchor] = useState<HTMLElement | null>(
+    null,
+  );
+  const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const closeMenus = () => {
+    setAdvancedAnchor(null);
+    setAccountAnchor(null);
+  };
+
+  const handleNavigate = (path: string) => {
+    closeMenus();
+    if (isMobile || isMedium) {
+      setCollapsed(true);
+    }
+    setTimeout(() => {
+      navigate(path);
+    }, 1);
+  };
+
+  const handleSettings = () => {
+    setAccountAnchor(null);
+    setSettingsOpen(true);
+  };
+
   const handleLogout = () => {
+    closeMenus();
     logout();
     navigate("/login");
   };
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-
   const menuItems = [
-    { text: "Dashboard", icon: <DashboardIcon />, path: "/dashboard" },
-    { text: "Server Stats", icon: <MonitorHeartIcon />, path: "/server-stats" },
-    { text: "Flex Telemetry", icon: <MemoryIcon />, path: "/flex-telemetry" },
-    { text: "ARA Studio", icon: <ScienceIcon />, path: "/ara-studio" },
-    { text: "Models", icon: <PolylineIcon />, path: "/models" },
-    { text: "API Keys", icon: <KeyIcon />, path: "/api-keys" },
     { text: "Chat", icon: <ChatIcon />, path: "/chat" },
     { text: "Images", icon: <ImageIcon />, path: "/images" },
   ];
+
+  const advancedGroups = [
+    {
+      label: "Tools",
+      items: [
+        { text: "Models", icon: <PolylineIcon />, path: "/models" },
+        { text: "ARA Studio", icon: <ScienceIcon />, path: "/ara-studio" },
+      ],
+    },
+    {
+      label: "Monitoring",
+      items: [
+        { text: "Usage", icon: <BarChartIcon />, path: "/usage" },
+        {
+          text: "Server Health",
+          icon: <MonitorHeartIcon />,
+          path: "/server-stats",
+        },
+        {
+          text: "Flex Telemetry",
+          icon: <MemoryIcon />,
+          path: "/flex-telemetry",
+        },
+      ],
+    },
+  ];
+
+  const isAdvancedActive = advancedGroups.some((group) =>
+    group.items.some((item) => location.pathname === item.path),
+  );
 
   const showLabels = !collapsed || isMobile;
 
@@ -174,12 +228,7 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
             key={i + " " + item.text}
             onClick={(e) => {
               e.stopPropagation();
-              if (isMobile || isMedium) {
-                setCollapsed(true);
-              }
-              setTimeout(() => {
-                navigate(item.path);
-              }, 1);
+              handleNavigate(item.path);
             }}
             sx={{
               ...sidebarItemBase,
@@ -238,59 +287,51 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
         <Box
           onClick={(e) => {
             e.stopPropagation();
-            setSettingsOpen(true);
+            setAdvancedAnchor(e.currentTarget);
           }}
           sx={{
             ...sidebarItemBase,
+            backgroundColor: isAdvancedActive ? ui.activeBg : "transparent",
             "&:hover": { backgroundColor: ui.hoverBg },
           }}
         >
           <Box
             sx={{
               ...sidebarIconContainer,
-              color: "inherit",
+              color: isAdvancedActive ? ui.activeColor : "inherit",
             }}
           >
-            <SettingsIcon />
+            <TuneIcon />
           </Box>
           {showLabels && (
             <Typography sx={{ whiteSpace: "nowrap", fontSize: "0.875rem" }}>
-              Settings
+              Advanced
             </Typography>
           )}
         </Box>
         <Divider />
         <Box
+          role="button"
+          tabIndex={0}
+          aria-label="Account menu"
           onClick={(e) => {
             e.stopPropagation();
-            handleLogout();
+            setAccountAnchor(e.currentTarget);
           }}
-          sx={{
-            ...sidebarItemBase,
-            "&:hover": { backgroundColor: ui.hoverBg },
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setAccountAnchor(e.currentTarget);
+            }
           }}
-        >
-          <Box
-            sx={{
-              ...sidebarIconContainer,
-              color: "inherit",
-            }}
-          >
-            <LogoutIcon />
-          </Box>
-          {showLabels && (
-            <Typography sx={{ whiteSpace: "nowrap", fontSize: "0.875rem" }}>
-              Logout
-            </Typography>
-          )}
-        </Box>
-        <Divider />
-        <Box
           sx={{
             p: 1,
             display: "flex",
             alignItems: "center",
             gap: 1,
+            cursor: "pointer",
+            borderRadius: 1,
+            "&:hover": { backgroundColor: ui.hoverBg },
           }}
         >
           <Avatar sx={{ width: 40, height: 40, bgcolor: "primary.main" }}>
@@ -506,6 +547,71 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
       <Box sx={{ display: "flex", flex: 1 }} id="dashboard-content-wrapper">
         {result}
       </Box>
+      <Menu
+        anchorEl={advancedAnchor}
+        open={Boolean(advancedAnchor)}
+        onClose={() => setAdvancedAnchor(null)}
+        slotProps={{ paper: { sx: { minWidth: 240 } } }}
+      >
+        {advancedGroups.map((group, groupIndex) => (
+          <React.Fragment key={group.label}>
+            {groupIndex > 0 && <Divider />}
+            <MenuItem
+              disabled
+              sx={{
+                minHeight: 32,
+                opacity: 1,
+                cursor: "default",
+                "&.Mui-disabled": { opacity: 1 },
+              }}
+            >
+              <Typography
+                variant="caption"
+                sx={{
+                  color: "text.secondary",
+                  fontWeight: 600,
+                  textTransform: "uppercase",
+                  letterSpacing: 0.5,
+                }}
+              >
+                {group.label}
+              </Typography>
+            </MenuItem>
+            {group.items.map((item) => (
+              <MenuItem key={item.text} onClick={() => handleNavigate(item.path)}>
+                <ListItemIcon>{item.icon}</ListItemIcon>
+                <ListItemText>{item.text}</ListItemText>
+              </MenuItem>
+            ))}
+          </React.Fragment>
+        ))}
+      </Menu>
+      <Menu
+        anchorEl={accountAnchor}
+        open={Boolean(accountAnchor)}
+        onClose={() => setAccountAnchor(null)}
+        slotProps={{ paper: { sx: { minWidth: 200 } } }}
+      >
+        <MenuItem onClick={handleSettings}>
+          <ListItemIcon>
+            <SettingsIcon />
+          </ListItemIcon>
+          <ListItemText>Settings</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => handleNavigate("/api-keys")}>
+          <ListItemIcon>
+            <KeyIcon />
+          </ListItemIcon>
+          <ListItemText>API Keys</ListItemText>
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={handleLogout}>
+          <ListItemIcon>
+            <LogoutIcon />
+          </ListItemIcon>
+          <ListItemText>Log out</ListItemText>
+        </MenuItem>
+      </Menu>
     </>
   );
 };

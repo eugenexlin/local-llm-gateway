@@ -362,8 +362,8 @@ const ChatInput: React.FC<ChatInputProps> = (props: ChatInputProps) => {
                 onClick={(e) => e.stopPropagation()}
               >
                 {availableModels.map((model) => (
-                  <MenuItem key={model} value={model}>
-                    {model}
+                  <MenuItem key={model.name} value={model.name}>
+                    {model.displayName || model.name}
                   </MenuItem>
                 ))}
               </Select>

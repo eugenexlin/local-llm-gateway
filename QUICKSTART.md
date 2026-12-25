@@ -69,7 +69,7 @@ The empty `models` array acts as a catch-all, routing any model to this endpoint
 
 ### Multiple Servers / Endpoints
 
-Use the `SERVERS` env var with a JSON array. The `models` array uses the model `id` returned by the upstream `/v1/models` endpoint (e.g., `Qwen3.6-27B-FP8`, not a display name):
+Use the `SERVERS` env var with a JSON array. The `models[].name` field uses the model `id` returned by the upstream `/v1/models` endpoint (e.g., `Qwen3.6-27B-FP8`). An optional `models[].displayName` provides a shorter UI label without changing routing:
 
 ```env
 SERVERS=[{"id":"local","name":"Local Workstation","endpoints":[{"url":"http://localhost:8080/v1","models":["Qwen3.6-27B-FP8"]},{"url":"http://localhost:8081/v1","models":["llama3"]}]}]
@@ -85,7 +85,8 @@ SERVERS=[
     "name": "Local Workstation",
     "statsUrl": null,
     "models": [
-      { "name": "Qwen3.6-27B-FP8", "url": "http://localhost:8080/v1" },
+      { "name": "Qwen3.6-27B-FP8", "displayName": "27B FP8", "url": "http://localhost:8080/v1" },
+      { "name": "Qwen3.6-27B-Q4", "displayName": "27B Q4", "url": "http://localhost:8081/v1" },
       { "name": "llama3", "url": "http://localhost:8081/v1" }
     ]
   },
@@ -126,8 +127,11 @@ services:
 | `name` | `string` | yes | Server name (unique identifier) |
 | `statsUrl` | `string \| null` | no | Remote agent URL for system stats (Phase 3). `null` for local |
 | `models` | `array` | yes | List of model objects |
-| `models[].name` | `string` | yes | Model name (must be unique across all servers) |
+| `models[].name` | `string` | yes | Canonical upstream model ID and routing key (must be unique across all servers) |
+| `models[].displayName` | `string` | no | Optional UI label; falls back to `name` when omitted |
 | `models[].url` | `string` | yes | Upstream LLM URL (e.g., `http://host:8080/v1`) |
+
+`displayName` is presentation-only: requests and upstream metadata lookups continue to use `name`. Choose a unique `displayName` for each configured model so the UI is unambiguous; when using multiple quantizations of one model, include the quantization in the label (for example, `27B FP8` and `27B Q4`).
 
 ### Legacy Format
 
