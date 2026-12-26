@@ -15,6 +15,8 @@ export type PurgeConfirmRequest =
   | { kind: "empty-trash"; count: number };
 
 interface UseGalleryFeedOptions {
+  trashTab: boolean;
+  onTrashTabChange: (isTrash: boolean) => void;
   listImages: (opts?: {
     onlyDeleted?: boolean;
     limit?: number;
@@ -29,6 +31,8 @@ interface UseGalleryFeedOptions {
 }
 
 export function useGalleryFeed({
+  trashTab,
+  onTrashTabChange,
   listImages,
   uploadImages,
   removeImage,
@@ -37,16 +41,18 @@ export function useGalleryFeed({
   restoreManyImages,
   onSnackbar,
 }: UseGalleryFeedOptions) {
-  const [trashTab, setTrashTab] = useState(false);
   const trashTabRef = useRef(trashTab);
   trashTabRef.current = trashTab;
+  const setTrashTab = onTrashTabChange;
 
   const [assets, setAssets] = useState<GalleryAsset[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadedForTrash, setLoadedForTrash] = useState<boolean | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const fetchSeqRef = useRef(0);
 
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const viewerIndexRef = useRef<number | null>(null);
@@ -56,6 +62,7 @@ export function useGalleryFeed({
 
   const fetchGallery = useCallback(
     async (offset: number, append: boolean, forTrash: boolean, silent = false) => {
+      const seq = ++fetchSeqRef.current;
       if (append) setLoadingMore(true);
       else if (!silent) setLoading(true);
       try {
@@ -64,6 +71,7 @@ export function useGalleryFeed({
           offset,
           onlyDeleted: forTrash || undefined,
         });
+        if (seq !== fetchSeqRef.current) return [];
         setTotal(res.total);
         setAssets((prev) => {
           if (!append) return res.assets;
@@ -74,14 +82,18 @@ export function useGalleryFeed({
           }
           return merged;
         });
+        if (!append) setLoadedForTrash(forTrash);
         setError(null);
         return res.assets;
       } catch (e) {
+        if (seq !== fetchSeqRef.current) return [];
         setError(e instanceof Error ? e.message : String(e));
         return [];
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [listImages],
@@ -226,6 +238,7 @@ export function useGalleryFeed({
     assets,
     total,
     loading,
+    loadedForTrash,
     loadingMore,
     hasMore,
     error,

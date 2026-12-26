@@ -1092,32 +1092,34 @@ const FlexTelemetry: React.FC = () => {
       {snapshot && (
         <>
           {/* Hot-Swap Banner */}
-          {snapshot.hot_swap?.in_progress && (
-            <Alert severity="info" icon={<SwapHorizIcon />} sx={{ mb: 2 }}>
-              <Box sx={{ width: "100%" }}>
-                <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  Hot-Swap In Progress:{" "}
-                  {snapshot.hot_swap.source_model || "none"} -&gt;{" "}
-                  {snapshot.hot_swap.target_model} ({snapshot.hot_swap.phase})
-                </Typography>
-                <LinearProgress
-                  variant="determinate"
-                  value={Math.min(
-                    100,
-                    Math.max(0, snapshot.hot_swap.progress_percent),
-                  )}
-                  sx={{ my: 1, height: 8, borderRadius: 4 }}
-                />
-                <Typography variant="caption" color="text.secondary">
-                  {snapshot.hot_swap.progress_percent.toFixed(1)}% |{" "}
-                  {formatBytesToGb(snapshot.hot_swap.bytes_transferred)} /{" "}
-                  {formatBytesToGb(snapshot.hot_swap.total_bytes)} | Elapsed{" "}
-                  {snapshot.hot_swap.elapsed_sec.toFixed(1)}s | ETA{" "}
-                  {snapshot.hot_swap.estimated_remaining_sec.toFixed(1)}s
-                </Typography>
-              </Box>
-            </Alert>
-          )}
+          {snapshot.hot_swap?.in_progress && (() => {
+            const hs = snapshot.hot_swap;
+            const pct = Math.min(100, Math.max(0, hs.progress_percent));
+            const hasDeterminate =
+              hs.total_bytes > 0 && (hs.bytes_transferred > 0 || pct > 0);
+            const phaseLabel = (hs.phase || "preparing").replace(/_/g, " ");
+            return (
+              <Alert severity="info" icon={<SwapHorizIcon />} sx={{ mb: 2 }}>
+                <Box sx={{ width: "100%" }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Hot-Swap In Progress:{" "}
+                    {hs.source_model || "none"} -&gt;{" "}
+                    {hs.target_model} ({phaseLabel})
+                  </Typography>
+                  <LinearProgress
+                    variant={hasDeterminate ? "determinate" : "indeterminate"}
+                    value={hasDeterminate ? pct : undefined}
+                    sx={{ my: 1, height: 8, borderRadius: 4 }}
+                  />
+                  <Typography variant="caption" color="text.secondary">
+                    {hasDeterminate
+                      ? `${pct.toFixed(1)}% | ${formatBytesToGb(hs.bytes_transferred)} / ${formatBytesToGb(hs.total_bytes)} | Elapsed ${hs.elapsed_sec.toFixed(1)}s${hs.estimated_remaining_sec > 0 ? ` | ETA ${hs.estimated_remaining_sec.toFixed(1)}s` : ""}`
+                      : `${phaseLabel}${hs.total_bytes > 0 ? ` (${formatBytesToGb(hs.total_bytes)})` : ""} | Elapsed ${hs.elapsed_sec.toFixed(1)}s`}
+                  </Typography>
+                </Box>
+              </Alert>
+            );
+          })()}
 
           {/* SSD Spill Warning */}
           {(snapshot.spilling_to_ssd ||

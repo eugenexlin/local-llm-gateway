@@ -97,6 +97,34 @@ function formatBytesToGb(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatHotSwapPhase(phase?: string | null): string {
+  switch ((phase || "").toLowerCase()) {
+    case "unloading_previous":
+      return "Unloading previous";
+    case "parking_kv_cache":
+      return "Parking KV cache";
+    case "indexing_weights":
+      return "Indexing weights";
+    case "loading_text_encoder":
+      return "Loading text encoder";
+    case "loading_vae":
+      return "Loading VAE";
+    case "loading_patcher":
+      return "Loading patcher";
+    case "loading_vision_encoder":
+      return "Loading vision encoder";
+    case "loading_dit":
+      return "Loading DiT";
+    case "loading_backbone":
+      return "Loading backbone";
+    case "loading_weights":
+    case "loading_target_weights":
+      return "Loading weights";
+    default:
+      return phase ? phase.replace(/_/g, " ") : "Preparing model";
+  }
+}
+
 function formatDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return "0s";
   if (sec < 60) return `${Math.ceil(sec)}s`;
@@ -218,8 +246,13 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
   // 2. Hot-Swapping
   if (isSwapping) {
     const pct = Math.min(100, Math.max(0, hotSwap?.progress_percent ?? 0));
+    const hasTransferStarted =
+      (hotSwap?.bytes_transferred ?? 0) > 0 || pct > 0;
     const hasDeterminate =
-      Boolean(hotSwap?.in_progress) && (hotSwap?.total_bytes ?? 0) > 0;
+      Boolean(hotSwap?.in_progress) &&
+      (hotSwap?.total_bytes ?? 0) > 0 &&
+      hasTransferStarted;
+    const phaseLabel = formatHotSwapPhase(hotSwap?.phase);
     const sourceLabel = hotSwap?.source_model || status.activeModel || "previous";
     const targetLabel = hotSwap?.target_model || targetModel;
 
@@ -244,7 +277,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
             flexWrap: "wrap",
           }}
         >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
             <SwapHorizIcon sx={{ fontSize: 18, color: "warning.main" }} />
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
               Hot-swapping model: {sourceLabel} -&gt; {targetLabel}
@@ -252,7 +285,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
             {hotSwap?.phase && (
               <Chip
                 size="small"
-                label={hotSwap.phase}
+                label={phaseLabel}
                 color="warning"
                 variant="outlined"
                 sx={{ height: 20, fontSize: "0.68rem" }}
@@ -280,7 +313,9 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
           <Typography variant="caption" color="text.secondary">
             {hasDeterminate
               ? `${pct.toFixed(1)}% | ${formatBytesToGb(hotSwap!.bytes_transferred)} / ${formatBytesToGb(hotSwap!.total_bytes)}`
-              : "Unloading previous weights and loading target model..."}
+              : hotSwap?.total_bytes && hotSwap.total_bytes > 0
+                ? `${phaseLabel} (${formatBytesToGb(hotSwap.total_bytes)})...`
+                : `${phaseLabel}...`}
           </Typography>
           <Typography
             variant="caption"
@@ -288,7 +323,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
             sx={{ fontFamily: "monospace" }}
           >
             {hotSwap?.in_progress
-              ? `Elapsed ${formatDuration(hotSwap.elapsed_sec)}${hotSwap.estimated_remaining_sec > 0 ? ` | ETA ~${formatDuration(hotSwap.estimated_remaining_sec)}` : ""}`
+              ? `Elapsed ${formatDuration(hotSwap.elapsed_sec)}${hasDeterminate && hotSwap.estimated_remaining_sec > 0 ? ` | ETA ~${formatDuration(hotSwap.estimated_remaining_sec)}` : ""}`
               : ""}
           </Typography>
         </Box>

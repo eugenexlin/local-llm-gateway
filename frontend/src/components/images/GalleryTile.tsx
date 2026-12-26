@@ -98,7 +98,7 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
             borderRadius: isSelected ? "8px" : "0px",
             transition:
               "transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 150ms ease",
-            opacity: asset.deletedAt ? 0.72 : alreadyPicked && pickerMode ? 0.48 : 1,
+            opacity: alreadyPicked && pickerMode ? 0.48 : 1,
             ...(isCutout ? { background: CHECKERBOARD_BG } : {}),
           }}
         >

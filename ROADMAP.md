@@ -204,6 +204,8 @@ As of commits `85e9838`, `4edc15b`, and `eb87927`, `flex-rocm-inference` now exp
 
 ## Phase 5: Chat-as-a-Harness — System Prompt Overhaul & Built-In Tool Loop
 
+> **Detailed Plan**: See [plans/chat-enhancement-plan.md](plans/chat-enhancement-plan.md) for the expanded, actionable assistant harness roadmap (server-managed turns, native VLM vision input, document ingestion/export artifacts, FTS5 archive search & scrolling memory, canonical memory with provenance, and context compaction).
+
 **Goal**: Upgrade Gateway Chat from a single-turn streaming passthrough into a structured, feature-rich personal AI harness with curated system prompts, server-side tool execution, and rich feed cards.
 
 ### Tasks

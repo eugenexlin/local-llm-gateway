@@ -12,7 +12,7 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useServerContext } from "../context/ServerContext";
 import { useImageApi, type GalleryAsset, type ImageJobSnapshot } from "../hooks/useImageApi";
 import { useFlexJobStatus } from "../hooks/useFlexJobStatus";
@@ -37,8 +37,14 @@ const ImageStudio: React.FC = () => {
   const isPhone = useMediaQuery(theme.breakpoints.down("sm"));
 
   const navigate = useNavigate();
+  const location = useLocation();
   const params = useParams<{ assetId?: string }>();
-  const didMountOnceRef = useRef(false);
+  const isTrashRoute = location.pathname.startsWith("/images/trash");
+  const galleryBasePath = isTrashRoute ? "/images/trash" : "/images";
+  const viewerBasePath = isTrashRoute ? "/images/trash/view" : "/images/view";
+  const openedFromGallery = Boolean(
+    (location.state as { fromGallery?: boolean } | null)?.fromGallery,
+  );
 
   const { serverConfig } = useServerContext();
   const imageModels = useMemo(
@@ -63,7 +69,19 @@ const ImageStudio: React.FC = () => {
   const [viewerOriginRect, setViewerOriginRect] = useState<HeroRect | null>(null);
   const [hiddenHeroAssetId, setHiddenHeroAssetId] = useState<string | null>(null);
 
+  const handleTrashRouteChange = useCallback(
+    (isTrash: boolean) => {
+      const target = isTrash ? "/images/trash" : "/images";
+      if (location.pathname !== target) {
+        navigate(target);
+      }
+    },
+    [location.pathname, navigate],
+  );
+
   const feed = useGalleryFeed({
+    trashTab: isTrashRoute,
+    onTrashTabChange: handleTrashRouteChange,
     listImages: api.list,
     uploadImages: api.upload,
     removeImage: api.remove,
@@ -75,35 +93,37 @@ const ImageStudio: React.FC = () => {
 
   // ---- Router-driven viewer state ------------------------------------------
   // When route has :assetId param, sync feed.viewerIndex to match (or close).
-  // Also re-runs when the assets array changes (e.g. a generation prepends
-  // items while the viewer is open), keeping viewerIndex in lockstep with
-  // assetId rather than a stale numeric index.
-  const lastParamsRef = useRef(params.assetId);
+  // Wait while the route's tab (gallery vs trash) is still loading so deep links
+  // and browser Back/Forward never redirect prematurely against stale tab assets.
   const pendingViewerAssetRef = useRef<string | null>(null);
   useEffect(() => {
     if (!params.assetId) return;
+    if (feed.loading || feed.loadedForTrash !== isTrashRoute) return;
+
     const idx = feed.assets.findIndex((a) => a.assetId === params.assetId);
     if (idx >= 0) {
       feed.setViewerIndex(idx);
-      if (
-        pendingViewerAssetRef.current === params.assetId ||
-        lastParamsRef.current !== params.assetId
-      ) {
+      if (pendingViewerAssetRef.current === params.assetId) {
         pendingViewerAssetRef.current = null;
       }
     } else if (pendingViewerAssetRef.current) {
       // The old asset was removed for an animated delete, but its adjacent-asset
       // navigation has not committed yet. Keep the viewer mounted during that gap.
       return;
-    } else if (lastParamsRef.current === params.assetId) {
-      navigate("/images", { replace: true });
+    } else {
+      navigate(galleryBasePath, { replace: true });
     }
+  }, [
+    params.assetId,
+    feed.assets,
+    feed.loading,
+    feed.loadedForTrash,
+    isTrashRoute,
+    galleryBasePath,
+    navigate,
+  ]);
 
-    lastParamsRef.current = params.assetId;
-  }, [params.assetId, feed.assets, navigate]);
-
-  // Once we're back on /images without an assetId and the viewer is open
-  // because of a previous history push, make sure it gets closed cleanly.
+  // Once we're back on /images or /images/trash without an assetId, close cleanly.
   useEffect(() => {
     if (!params.assetId) {
       pendingViewerAssetRef.current = null;
@@ -112,17 +132,6 @@ const ImageStudio: React.FC = () => {
       if (feed.viewerIndex !== null) feed.setViewerIndex(null);
     }
   }, [params.assetId, feed.viewerIndex]);
-
-  // Close the viewer if assets are filtered out while the URL is still set.
-  const activeAsset = params.assetId
-    ? feed.assets.find((a) => a.assetId === params.assetId)
-    : null;
-  useEffect(() => {
-    if (activeAsset || pendingViewerAssetRef.current) return;
-    if (!params.assetId || !didMountOnceRef.current) return;
-    navigate("/images", { replace: true });
-  }, [activeAsset, params.assetId, navigate]);
-  didMountOnceRef.current = true;
   // -------------------------------------------------------------------------
 
   const handleServerJobCompleted = useCallback(
@@ -142,7 +151,7 @@ const ImageStudio: React.FC = () => {
           onAction: openViewer
             ? () => {
                 setDrawerOpen(false);
-                navigate(`/images/view/${targetId}`);
+                navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
               }
             : undefined,
         });
@@ -155,12 +164,12 @@ const ImageStudio: React.FC = () => {
           actionLabel: "View",
           onAction: () => {
             setDrawerOpen(false);
-            navigate(`/images/view/${targetId}`);
+            navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
           },
         });
       } else if (openViewer) {
         setDrawerOpen(false);
-        navigate(`/images/view/${targetId}`);
+        navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
       }
     },
     [feed, navigate],
@@ -366,22 +375,27 @@ const ImageStudio: React.FC = () => {
             }
           : null,
       );
-      navigate(`/images/view/${asset.assetId}`);
+      navigate(`${viewerBasePath}/${asset.assetId}`, {
+        state: { fromGallery: true },
+      });
     },
-    [navigate],
+    [navigate, viewerBasePath],
   );
 
-  /** Close the viewer by navigating back to /images (preserves history) */
+  /** Close the viewer: pop history when opened from gallery so Back never re-opens closed photos. */
   const closeViewer = useCallback(() => {
     setViewerOriginRect(null);
     setHiddenHeroAssetId(null);
-    // If we're on /images/view/:id, go back. Otherwise just set index to null.
     if (params.assetId) {
-      navigate("/images");
+      if (openedFromGallery) {
+        navigate(-1);
+      } else {
+        navigate(galleryBasePath, { replace: true });
+      }
     } else {
       feed.setViewerIndex(null);
     }
-  }, [navigate, params.assetId, feed]);
+  }, [navigate, params.assetId, openedFromGallery, galleryBasePath, feed]);
 
   const activeJob = serverJobs.activeJob;
   const batchPrefix =
@@ -413,20 +427,28 @@ const ImageStudio: React.FC = () => {
     [draft.refImages],
   );
 
-  /** Navigate to a viewer index by asset ID (replace mode for swipe). */
+  /** Navigate to a viewer index by asset ID (replace mode for swipe, preserving tab & history state). */
   const navigateToIndex = useCallback(
     (idx: number, _animate?: boolean) => {
       const a = feed.assets[idx];
-      if (a) navigate(`/images/view/${a.assetId}`, { replace: true });
+      if (a) {
+        navigate(`${viewerBasePath}/${a.assetId}`, {
+          replace: true,
+          state: location.state,
+        });
+      }
     },
-    [navigate, feed.assets],
+    [navigate, feed.assets, viewerBasePath, location.state],
   );
 
   const handleViewerDelete = useCallback(
     (assetToDelete: GalleryAsset, targetAsset?: GalleryAsset) => {
       pendingViewerAssetRef.current = targetAsset?.assetId ?? null;
       if (targetAsset) {
-        navigate(`/images/view/${targetAsset.assetId}`, { replace: true });
+        navigate(`${viewerBasePath}/${targetAsset.assetId}`, {
+          replace: true,
+          state: location.state,
+        });
       }
 
       void feed.deleteIds([assetToDelete.assetId]);

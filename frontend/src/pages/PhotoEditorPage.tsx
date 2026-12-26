@@ -78,13 +78,16 @@ const PhotoEditorPage: React.FC = () => {
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
   const handleJobCompleted = useCallback((job: ImageJobSnapshot) => {
-    if (activeEditorJobIdRef.current && job.jobId !== activeEditorJobIdRef.current) return;
+    if (!activeEditorJobIdRef.current || job.jobId !== activeEditorJobIdRef.current) return;
     activeEditorJobIdRef.current = null;
     const produced = job.assets[job.assets.length - 1];
     if (produced) setResultAsset(produced);
   }, []);
 
+  // Only track jobs explicitly started from this editor session so an unrelated
+  // background generation in Image Studio never locks out the editor canvas.
   const serverJobs = useServerImageJobs({
+    autoAttach: false,
     listJobs: api.listJobs,
     startJobApi: api.startJob,
     cancelServerJobApi: api.cancelServerJob,

@@ -138,7 +138,9 @@ function AppContent() {
           <Route path="/models" element={<Models />} />
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/images" element={<ImageStudio />} />
+          <Route path="/images/trash" element={<ImageStudio />} />
           <Route path="/images/view/:assetId" element={<ImageStudio />} />
+          <Route path="/images/trash/view/:assetId" element={<ImageStudio />} />
           <Route path="/images/edit/:assetId" element={<PhotoEditorPage />} />
         </Route>
         <Route path="*" element={<NotFoundRoute />} />

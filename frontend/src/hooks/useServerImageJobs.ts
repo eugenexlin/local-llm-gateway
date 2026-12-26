@@ -6,6 +6,8 @@ import type {
 } from "./useImageApi";
 
 interface UseServerImageJobsOptions {
+  /** When false, only tracks jobs explicitly started via `startJob()` in this hook instance. */
+  autoAttach?: boolean;
   listJobs: () => Promise<ImageJobSnapshot[]>;
   startJobApi: (params: StartServerJobParams) => Promise<ImageJobSnapshot>;
   cancelServerJobApi: (
@@ -24,6 +26,7 @@ const POLL_MS = 1100;
  * single or multi-image (1..4) generation tasks.
  */
 export function useServerImageJobs({
+  autoAttach = true,
   listJobs,
   startJobApi,
   cancelServerJobApi,
@@ -53,11 +56,23 @@ export function useServerImageJobs({
   }, []);
 
   const syncJobsNow = useCallback(async () => {
+    const trackedId = trackedJobIdRef.current;
+    if (!autoAttach && !trackedId) {
+      setActiveJob(null);
+      return;
+    }
+
     try {
       const jobs = await listJobs();
-      const running = jobs.find(
-        (j) => j.status === "running" || j.status === "queued",
-      );
+      const running = trackedId
+        ? jobs.find(
+            (j) =>
+              j.jobId === trackedId &&
+              (j.status === "running" || j.status === "queued"),
+          )
+        : autoAttach
+          ? jobs.find((j) => j.status === "running" || j.status === "queued")
+          : undefined;
 
       if (running) {
         trackedJobIdRef.current = running.jobId;
@@ -67,7 +82,6 @@ export function useServerImageJobs({
       }
 
       // Check if our previously tracked job just transitioned to a terminal state
-      const trackedId = trackedJobIdRef.current;
       if (trackedId) {
         const finished = jobs.find((j) => j.jobId === trackedId);
         trackedJobIdRef.current = null;
@@ -87,19 +101,25 @@ export function useServerImageJobs({
     } catch {
       // Transient disconnect: keep polling silently until connection returns
     }
-  }, [emitNewAssets, listJobs]);
+  }, [autoAttach, emitNewAssets, listJobs]);
 
   // Initial reconnect check on mount + reconnect when tab regains focus or network returns
   useEffect(() => {
-    void syncJobsNow();
-    const onReconnect = () => void syncJobsNow();
+    if (autoAttach) {
+      void syncJobsNow();
+    }
+    const onReconnect = () => {
+      if (autoAttach || trackedJobIdRef.current) {
+        void syncJobsNow();
+      }
+    };
     window.addEventListener("online", onReconnect);
     window.addEventListener("focus", onReconnect);
     return () => {
       window.removeEventListener("online", onReconnect);
       window.removeEventListener("focus", onReconnect);
     };
-  }, [syncJobsNow]);
+  }, [autoAttach, syncJobsNow]);
 
   // Poll while a job is active
   useEffect(() => {
