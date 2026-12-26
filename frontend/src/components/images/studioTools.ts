@@ -3,7 +3,12 @@ export interface RefImageItem {
   previewUrl: string;
   dataUrl?: string;
   name: string;
+  width?: number | null;
+  height?: number | null;
+  isCutout?: boolean;
 }
+
+export type EditSizeMode = "match_ref" | "custom";
 
 /**
  * Extensible tool descriptor registry for Image Studio operations.

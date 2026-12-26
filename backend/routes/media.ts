@@ -7,6 +7,7 @@ import {
   listMediaAssetsForUser,
   MediaAssetKind,
 } from "../utils/mediaStore";
+import { ensureThumbnail } from "../utils/thumbnailer";
 
 const router = express.Router();
 
@@ -52,6 +53,32 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
   } catch (error) {
     console.error("Error listing media assets:", error);
     return res.status(500).json({ error: "Failed to list media assets" });
+  }
+});
+
+router.get("/:assetId/thumb", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user.id;
+    const assetId = getParamString(req.params.assetId);
+    const found = getMediaAssetForUser(assetId, userId);
+
+    if (!found || !fs.existsSync(found.diskPath)) {
+      return res.status(404).json({ error: "Media asset not found" });
+    }
+
+    const tool = typeof found.asset.metadata?.tool === "string" ? found.asset.metadata.tool : "";
+    const isCutout = tool === "cutout" || tool === "smart_cutout";
+    const thumb = await ensureThumbnail(found.diskPath, found.asset.id, found.asset.mimeType, isCutout);
+    const targetPath = thumb?.diskPath ?? found.diskPath;
+    const targetMime = thumb?.mimeType ?? found.asset.mimeType;
+
+    res.setHeader("Content-Type", targetMime);
+    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return fs.createReadStream(targetPath).pipe(res);
+  } catch (error) {
+    console.error("Error serving media thumbnail:", error);
+    return res.status(500).json({ error: "Failed to read media thumbnail" });
   }
 });
 

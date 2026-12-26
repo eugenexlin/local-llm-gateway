@@ -20,6 +20,7 @@ import {
   MobilePhotoSlide,
   MOBILE_INFO_CLOSE_DURATION_MS,
   MOBILE_INFO_CLOSE_RATIO,
+  ProgressivePhotoImg,
 } from "./PhotoSlide";
 import PhotoViewerTopBar from "./PhotoViewerTopBar";
 import {
@@ -36,6 +37,11 @@ import {
 import { useImageStageGestures } from "./useImageStageGestures";
 import { useMouseImageGestures } from "./useMouseImageGestures";
 import { useOverlayCompositor, type OverlayLayer } from "./useOverlayCompositor";
+import {
+  HERO_EASING,
+  useHeroTransition,
+  type HeroRect,
+} from "./useHeroTransition";
 
 const SLIDE_DURATION_MS = 250;
 
@@ -50,11 +56,23 @@ const OverlayLayerItem: React.FC<{
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      el.style.transform = `translate3d(${layer.toX}px, 0, 0)`;
-      el.style.opacity = String(layer.fade ? 0 : 1);
-    }));
-  }, [layer.id]);
+    let cancelled = false;
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const endScale = layer.scaleOut ? 0.92 : 1;
+        el.style.transform = `translate3d(${layer.toX}px, 0, 0) scale(${endScale})`;
+        el.style.opacity = String(layer.fade ? 0 : 1);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+    };
+  }, [layer.id, layer.toX, layer.fade, layer.scaleOut]);
 
   return (
     <Box
@@ -62,12 +80,18 @@ const OverlayLayerItem: React.FC<{
       sx={{
         position: "absolute",
         inset: 0,
-        zIndex: 5,
+        zIndex: layer.kind === "enter" ? 6 : 5,
         pointerEvents: "none",
-        transform: `translate3d(${layer.fromX}px, 0, 0)`,
+        willChange: "transform, opacity",
+        transform: `translate3d(${layer.fromX}px, 0, 0) scale(1)`,
+        opacity: 1,
         transition: `transform ${SLIDE_DURATION_MS}ms cubic-bezier(0.2, 0.85, 0.2, 1), opacity ${SLIDE_DURATION_MS}ms ease`,
       }}
-      onTransitionEnd={() => onReap(layer.id)}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === "transform") {
+          onReap(layer.id);
+        }
+      }}
     >
       {children}
     </Box>
@@ -81,6 +105,9 @@ const OverlayLayerItem: React.FC<{
 export interface PhotoViewerOverlayProps {
   assets: GalleryAsset[];
   currentIndex: number;
+  originRect?: HeroRect | null;
+  getCloseTargetRect?: (assetId: string) => HeroRect | null;
+  onHiddenTileChange?: (assetId: string | null) => void;
   onChangeIndex: (index: number, animate?: boolean) => void;
   onClose: () => void;
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
@@ -101,6 +128,9 @@ export interface PhotoViewerOverlayProps {
 const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   assets,
   currentIndex,
+  originRect,
+  getCloseTargetRect,
+  onHiddenTileChange,
   onChangeIndex,
   onClose,
   onPhotoToolsAsset,
@@ -119,6 +149,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const activeTransformRef = useRef<HTMLDivElement | null>(null);
   const carousel = usePhotoCarousel({
     count: assets.length,
     activeIndex: currentIndex,
@@ -128,7 +159,6 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // Decoupled animation overlay compositor. The source of truth updates
   // synchronously; layers snapshot what is leaving/entering and clean up.
   const compositor = useOverlayCompositor({ durationMs: SLIDE_DURATION_MS });
-  const swipeAnimating = compositor.layers.some((layer) => layer.swipe);
 
   const currentIndexRef = useRef(currentIndex);
   currentIndexRef.current = currentIndex;
@@ -137,6 +167,16 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   const asset = assets[displayIndex];
   const prevAsset = carousel.prevAssetExists ? assets[displayIndex - 1] : null;
   const nextAsset = carousel.nextAssetExists ? assets[displayIndex + 1] : null;
+
+  const hero = useHeroTransition({
+    initialAsset: asset,
+    originRect,
+    isMobile,
+    stageRef,
+    getCloseTargetRect,
+    onHiddenTileChange,
+    onFinishClose: onClose,
+  });
 
   // -----------------------------------------------------------------------
   // Delete handler (synchronous source-of-truth + decoupled overlay snapshot)
@@ -171,8 +211,15 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       const stageW =
         typeof window !== "undefined" ? (stageRef.current?.clientWidth ?? window.innerWidth) : 0;
 
-      // The deleted asset fades out; the next asset slides in from `dir`'s side.
-      compositor.pushGhost(delAsset, -dir * (stageW + SLIDE_GAP_PX));
+      // The deleted asset gently shrinks & fades out while the next asset
+      // slides cleanly into place from `dir`'s side (base track stays hidden
+      // while the `enter` layer is active so there is zero double-image snap).
+      const ghostDrift = -dir * Math.round(Math.min(220, stageW * 0.28));
+      compositor.pushGhost(delAsset, ghostDrift, {
+        fade: true,
+        scaleOut: true,
+        infoScroll: infoScrollRef.current,
+      });
       compositor.pushEnter(targetAsset, dir * (stageW + SLIDE_GAP_PX));
 
       // Navigate to the adjacent asset before removing the current one. The
@@ -190,6 +237,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClosing, setInfoClosing] = useState(false);
   const [infoScroll, setInfoScroll] = useState(0);
+  const infoScrollRef = useRef(0);
+  infoScrollRef.current = infoScroll;
   const [infoScrollAnimating, setInfoScrollAnimating] = useState(false);
   const [infoPanelHeight, setInfoPanelHeight] = useState(0);
   const infoRevealOnAssetRef = useRef(false);
@@ -201,6 +250,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const panRef = useRef<Point>({ x: 0, y: 0 });
   const [dismissY, setDismissY] = useState(0);
+  const dismissYRef = useRef(0);
+  dismissYRef.current = dismissY;
   const didDragRef = useRef(false);
   const lastTouchEndAtRef = useRef(0);
   const [panAnimating, setPanAnimating] = useState(false);
@@ -218,14 +269,15 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   }, []);
 
   const syncPanToVisual = useCallback(() => {
-    if (panAnimationTimerRef.current === null || !imageRef.current) return;
+    const transformEl = activeTransformRef.current ?? imageRef.current;
+    if (panAnimationTimerRef.current === null || !transformEl) return;
     if (typeof DOMMatrixReadOnly === "undefined") return;
-    const transform = window.getComputedStyle(imageRef.current).transform;
+    const transform = window.getComputedStyle(transformEl).transform;
     if (!transform || transform === "none") return;
     const matrix = new DOMMatrixReadOnly(transform);
     if (!Number.isFinite(matrix.e) || !Number.isFinite(matrix.f)) return;
-    updatePan({ x: matrix.e, y: matrix.f - dismissY });
-  }, [dismissY, updatePan]);
+    updatePan({ x: matrix.e, y: matrix.f - dismissYRef.current });
+  }, [updatePan]);
 
   const cancelPanAnimation = useCallback(() => {
     if (panAnimationTimerRef.current !== null) {
@@ -375,6 +427,34 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     setInfoPanelHeight(height);
   }, []);
 
+  const handleRequestClose = useCallback(() => {
+    if (!asset) {
+      onClose();
+      return;
+    }
+    cancelPanAnimation();
+    compositor.clearAll();
+    hero.triggerClose(asset, {
+      panX: panRef.current.x,
+      panY: panRef.current.y,
+      dismissY: dismissYRef.current,
+      zoom: zoomRef.current,
+      infoScroll: isMobile && infoOpenRef.current ? infoScrollRef.current : 0,
+      isMobile,
+      imageSize: getImageSize(),
+    });
+  }, [asset, cancelPanAnimation, compositor, getImageSize, hero, isMobile, onClose]);
+
+  const handleGoPrev = useCallback(() => {
+    compositor.clearAll();
+    carousel.goPrev();
+  }, [carousel, compositor]);
+
+  const handleGoNext = useCallback(() => {
+    compositor.clearAll();
+    carousel.goNext();
+  }, [carousel, compositor]);
+
   useEffect(() => {
     if (!asset) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -382,11 +462,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
         if (infoOpen) closeInfo();
-        else onClose();
+        else handleRequestClose();
       } else if (e.key === "ArrowLeft") {
-        carousel.goPrev();
+        handleGoPrev();
       } else if (e.key === "ArrowRight") {
-        carousel.goNext();
+        handleGoNext();
       } else if (e.key.toLowerCase() === "i") {
         if (infoOpen) closeInfo();
         else openInfo();
@@ -401,7 +481,17 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [asset, infoOpen, onClose, handleAnimatedDelete, onDownload, carousel.goPrev, carousel.goNext, closeInfo, openInfo]);
+  }, [
+    asset,
+    infoOpen,
+    handleRequestClose,
+    handleAnimatedDelete,
+    onDownload,
+    handleGoPrev,
+    handleGoNext,
+    closeInfo,
+    openInfo,
+  ]);
 
   // -----------------------------------------------------------------------
   // Gestures
@@ -434,7 +524,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
       if (!currentAsset || !targetAsset) return;
       const distance = stageW + SLIDE_GAP_PX;
       if (dragX !== 0) {
-        compositor.pushGhost(currentAsset, -dir * distance, dragX, true, infoScroll);
+        compositor.pushGhost(currentAsset, -dir * distance, {
+          fromX: dragX,
+          swipe: true,
+          infoScroll,
+        });
         compositor.pushEnter(targetAsset, dragX + dir * distance, true);
       } else {
         compositor.pushEnter(targetAsset, dir * distance);
@@ -472,7 +566,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     getStageHeight,
     getImageSize,
     goTo: handleCommitNav,
-    onDismiss: onClose,
+    onDismiss: handleRequestClose,
     onOpenInfo: openInfo,
     onCloseInfo: closeInfo,
     onToggleZoom: toggleDoubleZoom,
@@ -542,6 +636,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   if (!asset) return null;
 
   const dismissOpacity = Math.max(0.32, 1 - dismissY / 340);
+  const backdropAlpha = 0.96 * dismissOpacity * hero.backdropFactor;
+  const effectiveChromeVisible = chromeVisible && hero.phase === "idle";
+  const hideBaseTrack = compositor.hasActiveTransition || hero.hideBaseTrack;
   const promptText =
     typeof asset?.metadata?.prompt === "string" &&
     asset.metadata.prompt.trim()
@@ -561,7 +658,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           closeInfo();
           return;
         }
-        onClose();
+        handleRequestClose();
       }}
       aria-label="Photo viewer"
       style={{ zIndex: 1500 }}
@@ -580,7 +677,11 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             maxHeight: "100dvh",
             borderRadius: 0,
             backgroundImage: "none",
-            bgcolor: `rgba(0, 0, 0, ${(0.96 * dismissOpacity).toFixed(3)})`,
+            bgcolor: `rgba(0, 0, 0, ${backdropAlpha.toFixed(3)})`,
+            transition:
+              hero.backdropTransitionMs > 0
+                ? `background-color ${hero.backdropTransitionMs}ms ease`
+                : "none",
             color: "#ffffff",
             display: "flex",
             flexDirection: "row",
@@ -649,7 +750,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             width: "100%",
             height: "100%",
             transform: `translate3d(${carousel.trackX}px, 0, 0)`,
-            visibility: swipeAnimating ? "hidden" : "visible",
+            visibility: hideBaseTrack ? "hidden" : "visible",
             transition: carousel.animating
               ? "transform 220ms cubic-bezier(0.2, 0.85, 0.2, 1)"
               : "none",
@@ -673,6 +774,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             ) : (
               <ImageSlide
                 asset={prevAsset}
+                viewportWidth={viewportWidth}
+                viewportHeight={viewportHeight}
                 style={{ transform: `translate3d(calc(-100% - 24px), 0, 0)` }}
               />
             ))}
@@ -693,19 +796,17 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               onReuseParams={onReuseParams}
               onUseSeed={onUseSeed}
               imageContent={
-                <img
-                  ref={imageRef}
-                  src={asset.url}
+                <ProgressivePhotoImg
+                  key={asset.assetId}
+                  asset={asset}
+                  viewportWidth={viewportWidth}
+                  viewportHeight={viewportHeight}
                   alt={promptText ?? "Image preview"}
-                  data-viewer-image="true"
-                  draggable={false}
+                  imgRef={imageRef}
+                  wrapperRef={activeTransformRef}
                   onDoubleClick={handleDoubleClick}
                   onMouseDown={mouseGestures.onMouseDown}
                   style={{
-                    maxWidth: "100%",
-                    maxHeight: "100%",
-                    objectFit: "contain",
-                    display: "block",
                     cursor: zoom > 1.05 ? "grab" : "zoom-in",
                     transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
                     willChange: "transform",
@@ -728,18 +829,17 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 justifyContent: "center",
               }}
             >
-              <img
-                src={asset.url}
-                  alt={promptText ?? "Image preview"}
-                  data-viewer-image="true"
-                  draggable={false}
-                  onDoubleClick={handleDoubleClick}
+              <ProgressivePhotoImg
+                key={asset.assetId}
+                asset={asset}
+                viewportWidth={viewportWidth}
+                viewportHeight={viewportHeight}
+                alt={promptText ?? "Image preview"}
+                imgRef={imageRef}
+                wrapperRef={activeTransformRef}
+                onDoubleClick={handleDoubleClick}
                 onMouseDown={mouseGestures.onMouseDown}
                 style={{
-                  maxWidth: "100%",
-                  maxHeight: "100%",
-                  objectFit: "contain",
-                  display: "block",
                   cursor: zoom > 1.05 ? "grab" : "zoom-in",
                   transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
                   willChange: "transform",
@@ -771,6 +871,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
             ) : (
               <ImageSlide
                 asset={nextAsset}
+                viewportWidth={viewportWidth}
+                viewportHeight={viewportHeight}
                 style={{ transform: `translate3d(calc(100% + 24px), 0, 0)` }}
               />
             ))}
@@ -792,7 +894,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 infoOpen={infoOpen}
                 infoClosing={infoClosing}
                 animateInfoScroll={infoScrollAnimating}
-                controlledScroll={layer.id.startsWith("ghost-") ? layer.infoScroll ?? infoScroll : undefined}
+                controlledScroll={layer.kind === "ghost" ? layer.infoScroll ?? infoScroll : undefined}
                 viewportHeight={viewportHeight}
                 viewportWidth={viewportWidth}
                 onCloseInfo={closeInfo}
@@ -800,10 +902,45 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 onUseSeed={onUseSeed}
               />
             ) : (
-              <ImageSlide asset={layer.asset} />
+              <ImageSlide
+                asset={layer.asset}
+                viewportWidth={viewportWidth}
+                viewportHeight={viewportHeight}
+              />
             )}
           </OverlayLayerItem>
         ))}
+
+        {/* Shared-element Hero flight layer (gallery tile <-> viewer) */}
+        {hero.flight && (
+          <Box
+            onTransitionEnd={hero.handleFlightTransitionEnd}
+            sx={{
+              position: "fixed",
+              left: hero.flight.viewerRect.left,
+              top: hero.flight.viewerRect.top,
+              width: hero.flight.viewerRect.width,
+              height: hero.flight.viewerRect.height,
+              zIndex: 20,
+              pointerEvents: "none",
+              overflow: "hidden",
+              willChange: "transform, clip-path, opacity",
+              transformOrigin: "center center",
+              transform: hero.flight.active
+                ? hero.flight.endTransform
+                : hero.flight.startTransform,
+              clipPath: hero.flight.active
+                ? hero.flight.endClipPath
+                : hero.flight.startClipPath,
+              opacity: hero.flight.fadeOut && hero.flight.active ? 0 : 1,
+              transition: hero.flight.active
+                ? `transform ${hero.flight.durationMs}ms ${HERO_EASING}, clip-path ${hero.flight.durationMs}ms ${HERO_EASING}, opacity ${hero.flight.durationMs}ms ease`
+                : "none",
+            }}
+          >
+            <ProgressivePhotoImg asset={hero.flight.asset} fillContainer />
+          </Box>
+        )}
 
         {/* Top Bar with Gradient Shadow Scrim */}
         <PhotoViewerTopBar
@@ -811,9 +948,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           currentIndex={displayIndex}
           totalCount={assets.length}
           isNarrow={isNarrow}
-          chromeVisible={chromeVisible}
+          chromeVisible={effectiveChromeVisible}
           hasPrompt={Boolean(promptText)}
-          onClose={onClose}
+          onClose={handleRequestClose}
           onPhotoToolsAsset={onPhotoToolsAsset}
           onEditAsset={onEditAsset}
           onReuseParams={onReuseParams}
@@ -829,7 +966,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           <IconButton
             onClick={(e) => {
               e.stopPropagation();
-              carousel.goPrev();
+              handleGoPrev();
             }}
             aria-label="Previous image"
             sx={{
@@ -841,9 +978,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               transform: "translateY(-50%)",
               color: "#fff",
               background: "rgba(0, 0, 0, 0.5)",
-              opacity: chromeVisible ? 1 : 0,
-              visibility: chromeVisible ? "visible" : "hidden",
-              pointerEvents: chromeVisible ? "auto" : "none",
+              opacity: effectiveChromeVisible ? 1 : 0,
+              visibility: effectiveChromeVisible ? "visible" : "hidden",
+              pointerEvents: effectiveChromeVisible ? "auto" : "none",
               "&:hover": { background: "rgba(0, 0, 0, 0.65)" },
               transition: "opacity 160ms ease, background-color 140ms ease",
             }}
@@ -856,7 +993,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           <IconButton
             onClick={(e) => {
               e.stopPropagation();
-              carousel.goNext();
+              handleGoNext();
             }}
             aria-label="Next image"
             sx={{
@@ -868,9 +1005,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               transform: "translateY(-50%)",
               color: "#fff",
               background: "rgba(0, 0, 0, 0.5)",
-              opacity: chromeVisible ? 1 : 0,
-              visibility: chromeVisible ? "visible" : "hidden",
-              pointerEvents: chromeVisible ? "auto" : "none",
+              opacity: effectiveChromeVisible ? 1 : 0,
+              visibility: effectiveChromeVisible ? "visible" : "hidden",
+              pointerEvents: effectiveChromeVisible ? "auto" : "none",
               "&:hover": { background: "rgba(0, 0, 0, 0.65)" },
               transition: "opacity 160ms ease, background-color 140ms ease",
             }}
@@ -902,9 +1039,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               background:
                 "linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.25) 65%, rgba(0, 0, 0, 0) 100%)",
               cursor: "pointer",
-              opacity: chromeVisible ? 1 : 0,
-              visibility: chromeVisible ? "visible" : "hidden",
-              pointerEvents: chromeVisible ? "auto" : "none",
+              opacity: effectiveChromeVisible ? 1 : 0,
+              visibility: effectiveChromeVisible ? "visible" : "hidden",
+              pointerEvents: effectiveChromeVisible ? "auto" : "none",
               transition: "opacity 180ms ease",
             }}
           >
@@ -930,7 +1067,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
 
       {!isMobile && (
         <PhotoInfoPanel
-          open={infoOpen}
+          open={infoOpen && hero.phase === "idle"}
           asset={asset}
           isMobile={false}
           onClose={closeInfo}

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, CircularProgress, Skeleton, Typography } from "@mui/material";
 import type { GalleryAsset } from "../../hooks/useImageApi";
 import { computeJustifiedRows } from "../../utils/justifiedLayout";
@@ -25,6 +25,10 @@ interface GalleryDateSectionProps {
   pickedAssetIds: Set<string>;
   dimensionOverrides: Record<string, { width: number; height: number }>;
   shimmer?: ShimmerPlaceholder | null;
+  scrollTop: number;
+  viewportHeight: number;
+  pinnedAssetId?: string | null;
+  hiddenHeroAssetId?: string | null;
   onShimmerClick?: () => void;
   onToggleGroup: (assetIds: string[]) => void;
   onTileClick: (asset: GalleryAsset, flatIndex: number, e: React.MouseEvent) => void;
@@ -40,6 +44,9 @@ type LayoutEntry =
 
 const DESKTOP_ROW_HEIGHT = 220;
 const DESKTOP_GAP = 4;
+const MOBILE_GAP = 2;
+const SECTION_HEADER_EST = 42;
+const VIRTUAL_OVERSCAN_PX = 680;
 
 const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
   label,
@@ -55,6 +62,10 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
   pickedAssetIds,
   dimensionOverrides,
   shimmer,
+  scrollTop,
+  viewportHeight,
+  pinnedAssetId = null,
+  hiddenHeroAssetId = null,
   onShimmerClick,
   onToggleGroup,
   onTileClick,
@@ -100,11 +111,44 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
     return entries;
   }, [assets, dimensionOverrides, shimmer, startIndex]);
 
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+  const [sectionTop, setSectionTop] = useState(0);
+
   const justifiedRows = useMemo(() => {
     if (isMobile) return [];
     const usableWidth = containerWidth > 0 ? containerWidth : 900;
     return computeJustifiedRows(layoutEntries, usableWidth, DESKTOP_ROW_HEIGHT, DESKTOP_GAP);
   }, [isMobile, layoutEntries, containerWidth]);
+
+  const mobileRows = useMemo(() => {
+    if (!isMobile) return [];
+    const cols = Math.max(1, mobileCols);
+    const rows: LayoutEntry[][] = [];
+    for (let i = 0; i < layoutEntries.length; i += cols) {
+      rows.push(layoutEntries.slice(i, i + cols));
+    }
+    return rows;
+  }, [isMobile, layoutEntries, mobileCols]);
+
+  const mobileCellSize = useMemo(() => {
+    const cols = Math.max(1, mobileCols);
+    const usable = containerWidth > 0 ? containerWidth : 360;
+    return Math.max(48, (usable - (cols - 1) * MOBILE_GAP) / cols);
+  }, [containerWidth, mobileCols]);
+
+  useLayoutEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const top = el.offsetTop;
+    setSectionTop((prev) => (Math.abs(prev - top) > 1 ? top : prev));
+  }, [containerWidth, isMobile, mobileCols, layoutEntries.length, startIndex]);
+
+  const visStart = scrollTop - VIRTUAL_OVERSCAN_PX;
+  const visEnd = scrollTop + Math.max(600, viewportHeight) + VIRTUAL_OVERSCAN_PX;
+  const isRangeVisible = (relY: number, height: number) => {
+    const absTop = sectionTop + SECTION_HEADER_EST + relY;
+    return absTop + height >= visStart && absTop <= visEnd;
+  };
 
   const renderShimmerBox = (w?: number, h?: number, isSquare?: boolean, text?: string) => (
     <Box
@@ -161,7 +205,7 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
   );
 
   return (
-    <Box sx={{ mb: isMobile ? 1.5 : 2.5 }}>
+    <Box ref={sectionRef} sx={{ mb: isMobile ? 1.5 : 2.5 }}>
       {/* Sticky Date Header */}
       <Box
         sx={{
@@ -233,74 +277,120 @@ const GalleryDateSection: React.FC<GalleryDateSectionProps> = ({
         </Typography>
       </Box>
 
-      {/* Mobile Square Grid */}
+      {/* Mobile Virtualized Square Grid */}
       {isMobile ? (
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: `repeat(${mobileCols}, minmax(0, 1fr))`,
-            gap: "2px",
-          }}
-        >
-          {shimmer && renderShimmerBox(undefined, undefined, true, shimmer.label)}
-          {assets.map((asset, idx) => (
-            <GalleryTile
-              key={asset.assetId}
-              asset={asset}
-              flatIndex={startIndex + idx}
-              isSquare
-              isSelected={selected.has(asset.assetId)}
-              selectionMode={selectionMode}
-              pickerMode={pickerMode}
-              alreadyPicked={pickedAssetIds.has(asset.assetId)}
-              canHover={canHover}
-              onTileClick={onTileClick}
-              onCheckClick={onCheckClick}
-              onTileMouseDown={onTileMouseDown}
-              onTileTouchStart={onTileTouchStart}
-              onNaturalDimensions={onNaturalDimensions}
-            />
-          ))}
+        <Box sx={{ display: "flex", flexDirection: "column", gap: `${MOBILE_GAP}px` }}>
+          {mobileRows.map((rowItems, rowIdx) => {
+            const relY = rowIdx * (mobileCellSize + MOBILE_GAP);
+            const hasPinned = Boolean(
+              pinnedAssetId &&
+                rowItems.some((it) => it.kind === "asset" && it.asset.assetId === pinnedAssetId),
+            );
+            const mounted = hasPinned || isRangeVisible(relY, mobileCellSize);
+            if (!mounted) {
+              return (
+                <Box
+                  key={`m-ph-${rowIdx}`}
+                  sx={{ height: mobileCellSize, flexShrink: 0 }}
+                />
+              );
+            }
+            return (
+              <Box
+                key={`m-row-${rowIdx}`}
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: `repeat(${mobileCols}, minmax(0, 1fr))`,
+                  gap: `${MOBILE_GAP}px`,
+                }}
+              >
+                {rowItems.map((entry) =>
+                  entry.kind === "shimmer" ? (
+                    renderShimmerBox(undefined, undefined, true, entry.label)
+                  ) : (
+                    <GalleryTile
+                      key={entry.asset.assetId}
+                      asset={entry.asset}
+                      flatIndex={entry.flatIndex}
+                      isSquare
+                      isSelected={selected.has(entry.asset.assetId)}
+                      selectionMode={selectionMode}
+                      pickerMode={pickerMode}
+                      alreadyPicked={pickedAssetIds.has(entry.asset.assetId)}
+                      canHover={canHover}
+                      hiddenForHero={hiddenHeroAssetId === entry.asset.assetId}
+                      onTileClick={onTileClick}
+                      onCheckClick={onCheckClick}
+                      onTileMouseDown={onTileMouseDown}
+                      onTileTouchStart={onTileTouchStart}
+                      onNaturalDimensions={onNaturalDimensions}
+                    />
+                  ),
+                )}
+              </Box>
+            );
+          })}
         </Box>
       ) : (
-        /* Desktop Justified Full-Aspect-Ratio Rows */
+        /* Desktop Virtualized Justified Full-Aspect-Ratio Rows */
         <Box sx={{ display: "flex", flexDirection: "column", gap: `${DESKTOP_GAP}px` }}>
-          {justifiedRows.map((row, rowIdx) => (
-            <Box
-              key={rowIdx}
-              sx={{
-                display: "flex",
-                flexDirection: "row",
-                gap: `${DESKTOP_GAP}px`,
-                height: row.height,
-              }}
-            >
-              {row.items.map(({ item, width, height }) =>
-                item.kind === "shimmer" ? (
-                  renderShimmerBox(width, height, false, item.label)
-                ) : (
-                  <GalleryTile
-                    key={item.asset.assetId}
-                    asset={item.asset}
-                    flatIndex={item.flatIndex}
-                    width={width}
-                    height={height}
-                    isSquare={false}
-                    isSelected={selected.has(item.asset.assetId)}
-                    selectionMode={selectionMode}
-                    pickerMode={pickerMode}
-                    alreadyPicked={pickedAssetIds.has(item.asset.assetId)}
-                    canHover={canHover}
-                    onTileClick={onTileClick}
-                    onCheckClick={onCheckClick}
-                    onTileMouseDown={onTileMouseDown}
-                    onTileTouchStart={onTileTouchStart}
-                    onNaturalDimensions={onNaturalDimensions}
+          {(() => {
+            let accY = 0;
+            return justifiedRows.map((row, rowIdx) => {
+              const relY = accY;
+              accY += row.height + DESKTOP_GAP;
+              const hasPinned = Boolean(
+                pinnedAssetId &&
+                  row.items.some(({ item }) => item.kind === "asset" && item.asset.assetId === pinnedAssetId),
+              );
+              const mounted = hasPinned || isRangeVisible(relY, row.height);
+              if (!mounted) {
+                return (
+                  <Box
+                    key={`d-ph-${rowIdx}`}
+                    sx={{ height: row.height, flexShrink: 0 }}
                   />
-                ),
-              )}
-            </Box>
-          ))}
+                );
+              }
+              return (
+                <Box
+                  key={`d-row-${rowIdx}`}
+                  sx={{
+                    display: "flex",
+                    flexDirection: "row",
+                    gap: `${DESKTOP_GAP}px`,
+                    height: row.height,
+                  }}
+                >
+                  {row.items.map(({ item, width, height }) =>
+                    item.kind === "shimmer" ? (
+                      renderShimmerBox(width, height, false, item.label)
+                    ) : (
+                      <GalleryTile
+                        key={item.asset.assetId}
+                        asset={item.asset}
+                        flatIndex={item.flatIndex}
+                        width={width}
+                        height={height}
+                        isSquare={false}
+                        isSelected={selected.has(item.asset.assetId)}
+                        selectionMode={selectionMode}
+                        pickerMode={pickerMode}
+                        alreadyPicked={pickedAssetIds.has(item.asset.assetId)}
+                        canHover={canHover}
+                        hiddenForHero={hiddenHeroAssetId === item.asset.assetId}
+                        onTileClick={onTileClick}
+                        onCheckClick={onCheckClick}
+                        onTileMouseDown={onTileMouseDown}
+                        onTileTouchStart={onTileTouchStart}
+                        onNaturalDimensions={onNaturalDimensions}
+                      />
+                    ),
+                  )}
+                </Box>
+              );
+            });
+          })()}
         </Box>
       )}
     </Box>

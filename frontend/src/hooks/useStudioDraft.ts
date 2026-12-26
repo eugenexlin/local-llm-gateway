@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveSteps, type QualityTier } from "../utils/imageModelPresets";
 import type { GalleryAsset } from "./useImageApi";
-import type { RefImageItem } from "../components/images/studioTools";
+import type { EditSizeMode, RefImageItem } from "../components/images/studioTools";
 
 const DRAFT_KEY = "imageStudio.draft";
 
@@ -48,9 +48,30 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
     loadDraft<QualityTier>("quality", "standard"),
   );
   const [refImages, setRefImages] = useState<RefImageItem[]>([]);
+  const [editSizeMode, setEditSizeModeState] = useState<EditSizeMode>("match_ref");
+  const manualEditSizeRef = useRef(false);
   const [paintedMaskDataUrl, setPaintedMaskDataUrl] = useState<string | null>(null);
   const [maskDilate, setMaskDilate] = useState(8);
   const [maskFeather, setMaskFeather] = useState(16);
+
+  const setEditSizeMode = useCallback((mode: EditSizeMode) => {
+    manualEditSizeRef.current = true;
+    setEditSizeModeState(mode);
+  }, []);
+
+  // Smart default when reference images change (respecting explicit user toggles):
+  // 2+ refs or any transparent cutout -> default to Custom scene size;
+  // 1 regular photo -> default to Match Ref #1.
+  useEffect(() => {
+    if (refImages.length === 0) {
+      manualEditSizeRef.current = false;
+      return;
+    }
+    if (!manualEditSizeRef.current) {
+      const preferCustom = refImages.length > 1 || refImages.some((r) => r.isCutout);
+      setEditSizeModeState(preferCustom ? "custom" : "match_ref");
+    }
+  }, [refImages]);
 
   useEffect(() => {
     if (imageModels.length > 0 && (!model || !imageModels.some((m) => m.name === model))) {
@@ -149,6 +170,7 @@ export function useStudioDraft(imageModels: Array<{ name: string; loras?: string
     advanced, setAdvanced,
     quality, matchedQuality, applyQuality,
     refImages, setRefImages,
+    editSizeMode, setEditSizeMode,
     paintedMaskDataUrl, setPaintedMaskDataUrl,
     maskDilate, setMaskDilate,
     maskFeather, setMaskFeather,

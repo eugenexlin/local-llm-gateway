@@ -183,14 +183,19 @@ const ReferenceImagesSection: React.FC<ReferenceImagesSectionProps> = ({
                     overflow: "hidden",
                     border: "1.5px solid",
                     borderColor: "divider",
-                    bgcolor: "action.hover",
+                    ...(ref.isCutout ? { background: CHECKERBOARD_BG } : { bgcolor: "action.hover" }),
                   }}
                 >
                   <Box
                     component="img"
                     src={ref.previewUrl}
                     alt={ref.name}
-                    sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    sx={{
+                      width: "100%",
+                      height: "100%",
+                      objectFit: ref.isCutout ? "contain" : "cover",
+                      display: "block",
+                    }}
                   />
 
                   {/* Image number badge (#1 .. #4) */}

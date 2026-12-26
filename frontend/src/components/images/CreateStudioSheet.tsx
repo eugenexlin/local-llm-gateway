@@ -22,10 +22,11 @@ import type { QualityTier } from "../../utils/imageModelPresets";
 import type { FlexJobStatusResponse } from "../../types/flexTelemetry";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import AdvancedParamsSection from "./AdvancedParamsSection";
+import EditOutputSizeSection from "./EditOutputSizeSection";
 import ModeSegmentedToggle from "./ModeSegmentedToggle";
 import ReferenceImagesSection from "./ReferenceImagesSection";
 import SizeSelectorControl from "./SizeSelectorControl";
-import { STUDIO_TOOLS, type RefImageItem, type StudioToolId } from "./studioTools";
+import { STUDIO_TOOLS, type EditSizeMode, type RefImageItem, type StudioToolId } from "./studioTools";
 
 export interface CreateStudioSheetProps {
   open: boolean;
@@ -64,6 +65,8 @@ export interface CreateStudioSheetProps {
   batchCount: number;
   onBatchCountChange: (count: number) => void;
   refImages: RefImageItem[];
+  editSizeMode: EditSizeMode;
+  onEditSizeModeChange: (mode: EditSizeMode) => void;
   onRemoveRef: (index: number) => void;
   onUploadRefs: (files: FileList) => void;
   onPickFromGallery: () => void;
@@ -220,13 +223,24 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           </Select>
         </FormControl>
 
-        {/* Dimensions (Text-to-Image) */}
-        {!hasRefs && (
+        {/* Dimensions: Text-to-Image, Custom Scene Composition, or Locked-to-Ref when Masked */}
+        {!hasRefs ? (
           <SizeSelectorControl
             width={props.width}
             height={props.height}
             isMobile={isMobile}
             onChange={props.onDimensionsChange}
+          />
+        ) : (
+          <EditOutputSizeSection
+            refImages={refImages}
+            hasMask={Boolean(paintedMaskDataUrl)}
+            editSizeMode={props.editSizeMode}
+            width={props.width}
+            height={props.height}
+            isMobile={isMobile}
+            onEditSizeModeChange={props.onEditSizeModeChange}
+            onDimensionsChange={props.onDimensionsChange}
           />
         )}
 

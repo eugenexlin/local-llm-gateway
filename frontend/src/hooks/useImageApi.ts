@@ -233,6 +233,7 @@ export interface ImageGenerationResponse {
 export interface GalleryAsset {
   assetId: string;
   url: string;
+  thumbUrl?: string;
   kind: "upload" | "mask" | "generated" | "edited";
   mimeType: string;
   width: number | null;

@@ -35,6 +35,8 @@ export interface GalleryViewProps {
   pickedAssetIds: Set<string>;
   shimmer?: ShimmerPlaceholder | null;
   uploading?: boolean;
+  pinnedAssetId?: string | null;
+  hiddenHeroAssetId?: string | null;
   onTabChange: (trash: boolean) => void;
   onRefresh: () => Promise<void>;
   onLoadMore: () => void;
@@ -67,6 +69,8 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   pickedAssetIds,
   shimmer,
   uploading = false,
+  pinnedAssetId = null,
+  hiddenHeroAssetId = null,
   onTabChange,
   onRefresh,
   onLoadMore,
@@ -96,6 +100,7 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [containerWidth, setContainerWidth] = useState(0);
+  const [scrollState, setScrollState] = useState({ top: 0, height: 900 });
   const [searchQuery, setSearchQuery] = useState("");
   const [dimensionOverrides, setDimensionOverrides] = useState<
     Record<string, { width: number; height: number }>
@@ -109,6 +114,34 @@ const GalleryView: React.FC<GalleryViewProps> = ({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+    let rafId: number | null = null;
+    const sync = () => {
+      rafId = null;
+      const top = sc.scrollTop;
+      const height = sc.clientHeight || window.innerHeight || 900;
+      setScrollState((prev) =>
+        Math.abs(prev.top - top) < 24 && Math.abs(prev.height - height) < 4
+          ? prev
+          : { top, height },
+      );
+    };
+    const onScroll = () => {
+      if (rafId === null) rafId = requestAnimationFrame(sync);
+    };
+    sync();
+    sc.addEventListener("scroll", onScroll, { passive: true });
+    const ro = new ResizeObserver(sync);
+    ro.observe(sc);
+    return () => {
+      sc.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const visibleAssets = useMemo(() => {
@@ -199,6 +232,7 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   return (
     <Box
       ref={scrollContainerRef}
+      data-gallery-scroll-container="true"
       sx={{
         position: "relative",
         height: "100dvh",
@@ -430,6 +464,10 @@ const GalleryView: React.FC<GalleryViewProps> = ({
                 pickedAssetIds={pickedAssetIds}
                 dimensionOverrides={dimensionOverrides}
                 shimmer={idx === 0 && !trashTab ? shimmer : null}
+                scrollTop={scrollState.top}
+                viewportHeight={scrollState.height}
+                pinnedAssetId={pinnedAssetId}
+                hiddenHeroAssetId={hiddenHeroAssetId}
                 onShimmerClick={onShimmerClick}
                 onToggleGroup={selection.toggleGroup}
                 onTileClick={selection.handleTileClick}

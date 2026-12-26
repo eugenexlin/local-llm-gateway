@@ -240,13 +240,16 @@ try {
     startFlexTelemetryPolling();
   }
 
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     if (config.agentMode) {
       console.log(`Agent running on port ${PORT}`);
     } else {
       console.log(`LLM Gateway Proxy running on port ${PORT} | Servers: ${config.servers.map(s => s.name).join(', ')}`);
     }
   });
+  // Disable Node's default 5-minute requestTimeout so long image/LLM jobs never get cut off mid-run
+  server.requestTimeout = 0;
+  server.setTimeout(0);
 } catch (err) {
   console.error('Failed to initialize database:', err);
   process.exit(1);

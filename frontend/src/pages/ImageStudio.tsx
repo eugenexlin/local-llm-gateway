@@ -23,6 +23,7 @@ import { resolveSteps } from "../utils/imageModelPresets";
 import { readFileAsUploadItem, triggerAssetDownload } from "../utils/studioFileUtils";
 import GalleryView from "../components/images/GalleryView";
 import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
+import type { HeroRect } from "../components/images/useHeroTransition";
 import CreateFab from "../components/images/CreateFab";
 import CreateStudioSheet from "../components/images/CreateStudioSheet";
 import type { RefImageItem } from "../components/images/studioTools";
@@ -59,6 +60,8 @@ const ImageStudio: React.FC = () => {
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
   const [maskSourceUrl, setMaskSourceUrl] = useState<string | null>(null);
   const [maskSourceDims, setMaskSourceDims] = useState({ width: 1024, height: 1024 });
+  const [viewerOriginRect, setViewerOriginRect] = useState<HeroRect | null>(null);
+  const [hiddenHeroAssetId, setHiddenHeroAssetId] = useState<string | null>(null);
 
   const feed = useGalleryFeed({
     listImages: api.list,
@@ -104,6 +107,8 @@ const ImageStudio: React.FC = () => {
   useEffect(() => {
     if (!params.assetId) {
       pendingViewerAssetRef.current = null;
+      setViewerOriginRect(null);
+      setHiddenHeroAssetId(null);
       if (feed.viewerIndex !== null) feed.setViewerIndex(null);
     }
   }, [params.assetId, feed.viewerIndex]);
@@ -225,7 +230,13 @@ const ImageStudio: React.FC = () => {
         const next = [...prev];
         for (const item of items) {
           if (next.length >= 4) break;
-          next.push({ previewUrl: item.dataUrl, dataUrl: item.dataUrl, name: item.name || "upload.png" });
+          next.push({
+            previewUrl: item.dataUrl,
+            dataUrl: item.dataUrl,
+            name: item.name || "upload.png",
+            width: item.width,
+            height: item.height,
+          });
         }
         return next;
       });
@@ -241,14 +252,16 @@ const ImageStudio: React.FC = () => {
       ? draft.steps
       : resolveSteps(draft.model, "standard");
 
+    const sendCustomSize =
+      !hasRefs || (!draft.paintedMaskDataUrl && draft.editSizeMode === "custom");
+
     try {
       await serverJobs.startJob({
         kind: hasRefs ? "edit" : "generate",
         model: draft.model,
         prompt: draft.prompt,
         ...(draft.advanced && draft.negativePrompt ? { negative_prompt: draft.negativePrompt } : {}),
-        width: draft.width,
-        height: draft.height,
+        ...(sendCustomSize ? { width: draft.width, height: draft.height } : {}),
         steps: effectiveSteps,
         guidance_scale: draft.advanced ? draft.guidance : undefined,
         seed: useRandomSeed ? undefined : draft.seed,
@@ -284,20 +297,84 @@ const ImageStudio: React.FC = () => {
     setSnackbar({ message: "Generation cancelled" });
   };
 
-  const assetToRef = (a: GalleryAsset): RefImageItem => ({
-    assetId: a.assetId,
-    previewUrl: a.url,
-    name: `gallery-${a.assetId.slice(0, 6)}`,
-  });
+  const assetToRef = (a: GalleryAsset): RefImageItem => {
+    const toolName = typeof a.metadata?.tool === "string" ? a.metadata.tool : "";
+    return {
+      assetId: a.assetId,
+      previewUrl: a.url,
+      name: `gallery-${a.assetId.slice(0, 6)}`,
+      width: a.width,
+      height: a.height,
+      isCutout: toolName === "cutout" || toolName === "smart_cutout",
+    };
+  };
 
-  /** Navigate to the viewer route for a given asset, replacing any /images/view/:id */
+  /** Measure a gallery tile by assetId, scrolling it into view synchronously if needed. */
+  const getCloseTargetRect = useCallback((assetId: string): HeroRect | null => {
+    const escapedId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(assetId)
+        : assetId.replace(/"/g, '\\"');
+    const tileEl = document.querySelector<HTMLElement>(
+      `[data-asset-id="${escapedId}"]`,
+    );
+    if (!tileEl) return null;
+
+    const scrollEl = document.querySelector<HTMLElement>(
+      "[data-gallery-scroll-container='true']",
+    );
+    let rect = tileEl.getBoundingClientRect();
+    const scrollBox = scrollEl?.getBoundingClientRect();
+    const topBound = (scrollBox?.top ?? 0) + 56;
+    const bottomBound = (scrollBox?.bottom ?? window.innerHeight) - 12;
+
+    if (rect.top < topBound || rect.bottom > bottomBound) {
+      tileEl.scrollIntoView({
+        block: "center",
+        behavior: "instant" as ScrollBehavior,
+      });
+      rect = tileEl.getBoundingClientRect();
+    }
+
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }, []);
+
+  /** Navigate to the viewer route for a given asset, capturing tile geometry for Hero zoom-in. */
   const openViewer = useCallback(
-    (asset: GalleryAsset) => navigate(`/images/view/${asset.assetId}`),
+    (asset: GalleryAsset) => {
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(asset.assetId)
+          : asset.assetId.replace(/"/g, '\\"');
+      const tileEl = document.querySelector<HTMLElement>(
+        `[data-asset-id="${escapedId}"]`,
+      );
+      const rect = tileEl?.getBoundingClientRect();
+      setViewerOriginRect(
+        rect && rect.width > 0 && rect.height > 0
+          ? {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+      );
+      navigate(`/images/view/${asset.assetId}`);
+    },
     [navigate],
   );
 
   /** Close the viewer by navigating back to /images (preserves history) */
   const closeViewer = useCallback(() => {
+    setViewerOriginRect(null);
+    setHiddenHeroAssetId(null);
     // If we're on /images/view/:id, go back. Otherwise just set index to null.
     if (params.assetId) {
       navigate("/images");
@@ -369,7 +446,9 @@ const ImageStudio: React.FC = () => {
     [feed, navigate],
   );
 
-  const isViewing = feed.viewerIndex !== null && feed.assets[feed.viewerIndex] != null;
+  const activeViewerAsset =
+    feed.viewerIndex !== null ? feed.assets[feed.viewerIndex] ?? null : null;
+  const isViewing = activeViewerAsset != null;
 
   // Render Reference Mask Editor in-flow inside MainLayout (matching PhotoEditorPage)
   // so it honors the left sidebar and unmounts the heavy gallery DOM/listeners while painting.
@@ -417,6 +496,8 @@ const ImageStudio: React.FC = () => {
         pickedAssetIds={pickedAssetIds}
         shimmer={shimmer}
         uploading={feed.uploading}
+        pinnedAssetId={activeViewerAsset?.assetId ?? null}
+        hiddenHeroAssetId={hiddenHeroAssetId}
         onTabChange={(isTrash) => {
           setPickerMode(false);
           feed.setTrashTab(isTrash);
@@ -521,6 +602,8 @@ const ImageStudio: React.FC = () => {
         batchCount={draft.batchCount}
         onBatchCountChange={draft.setBatchCount}
         refImages={draft.refImages}
+        editSizeMode={draft.editSizeMode}
+        onEditSizeModeChange={draft.setEditSizeMode}
         onRemoveRef={(idx) => {
           draft.setRefImages((prev) => prev.filter((_, i) => i !== idx));
           if (idx === 0) draft.setPaintedMaskDataUrl(null);
@@ -557,6 +640,9 @@ const ImageStudio: React.FC = () => {
         <PhotoViewerOverlay
           assets={feed.assets}
           currentIndex={feed.viewerIndex!}
+          originRect={viewerOriginRect}
+          getCloseTargetRect={getCloseTargetRect}
+          onHiddenTileChange={setHiddenHeroAssetId}
           onChangeIndex={navigateToIndex}
           onClose={closeViewer}
           onPhotoToolsAsset={(asset) => {

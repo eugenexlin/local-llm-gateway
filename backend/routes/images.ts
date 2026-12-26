@@ -107,13 +107,15 @@ interface UpstreamImageResponse {
 /**
  * Proxy a POST to the upstream image endpoint and return the parsed JSON body.
  * Does NOT pipe the response through — we capture the full body to persist it.
+ * Defaults to no timeout (timeoutMs = 0) with TCP keep-alive so large/Tier-2 RAM
+ * image generations can run as long as needed without arbitrary cutoffs.
  */
 function proxyImageRequest(
   baseUrl: string,
   path: string,
   body: Record<string, unknown>,
   gatewayRequestId: string,
-  timeoutMs: number = 600_000,
+  timeoutMs: number = 0,
   signal?: AbortSignal,
 ): Promise<{ statusCode: number; json: UpstreamImageResponse }> {
   return new Promise((resolve, reject) => {
@@ -136,7 +138,7 @@ function proxyImageRequest(
           "Content-Length": String(Buffer.byteLength(payload)),
           "X-Request-ID": gatewayRequestId,
         },
-        timeout: timeoutMs,
+        ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -158,6 +160,11 @@ function proxyImageRequest(
       },
     );
 
+    req.on("socket", (sock) => {
+      if (timeoutMs <= 0) sock.setTimeout(0);
+      sock.setKeepAlive(true, 30_000);
+    });
+
     const onAbort = () => {
       req.destroy();
       reject(new Error("Request aborted"));
@@ -168,11 +175,13 @@ function proxyImageRequest(
       signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
-    req.on("timeout", () => {
-      signal?.removeEventListener("abort", onAbort);
-      req.destroy();
-      reject(new Error(`Upstream image request timed out after ${timeoutMs}ms`));
-    });
+    if (timeoutMs > 0) {
+      req.on("timeout", () => {
+        signal?.removeEventListener("abort", onAbort);
+        req.destroy();
+        reject(new Error(`Upstream image request timed out after ${timeoutMs}ms`));
+      });
+    }
     req.write(payload);
     req.end();
   });
@@ -363,6 +372,7 @@ router.post("/cutout", requireAuth, async (req: SessionRequest, res: Response) =
       asset: {
         assetId: saved.id,
         url: saved.url,
+        thumbUrl: saved.thumbUrl,
         kind: saved.kind,
         mimeType: saved.mimeType,
         width: saved.width,
@@ -601,6 +611,7 @@ router.post("/segment", requireAuth, async (req: SessionRequest, res: Response) 
         savedAsset = {
           assetId: saved.id,
           url: saved.url,
+          thumbUrl: saved.thumbUrl,
           kind: saved.kind,
           mimeType: saved.mimeType,
           width: saved.width,
@@ -803,6 +814,8 @@ router.post(
         expand_mask_for_shadows,
         max_dim,
         crop_padding,
+        width,
+        height,
         prompt,
         steps,
         guidance_scale,
@@ -820,6 +833,8 @@ router.post(
         expand_mask_for_shadows?: boolean;
         max_dim?: number;
         crop_padding?: number;
+        width?: number;
+        height?: number;
         prompt?: string;
         negative_prompt?: string;
         conversationId?: string | null;
@@ -881,6 +896,14 @@ router.post(
         images: resolvedImages.length > 0 ? resolvedImages : undefined,
       };
       if (resolvedMask !== undefined) upstreamBody.mask = resolvedMask;
+      if (!resolvedMask) {
+        if (typeof width === "number" && Number.isFinite(width) && width >= 64) {
+          upstreamBody.width = Math.round(width);
+        }
+        if (typeof height === "number" && Number.isFinite(height) && height >= 64) {
+          upstreamBody.height = Math.round(height);
+        }
+      }
       if (mask_dilate_px !== undefined) upstreamBody.mask_dilate_px = mask_dilate_px;
       if (mask_feather_px !== undefined) upstreamBody.mask_feather_px = mask_feather_px;
       if (parsedInpaintMode !== undefined) upstreamBody.inpaint_mode = parsedInpaintMode;
@@ -1136,7 +1159,7 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
           upstreamPath,
           body,
           gatewayRequestId,
-          600_000,
+          0,
           signal,
         ),
     });
@@ -1239,6 +1262,7 @@ router.post("/upload", requireAuth, (req: SessionRequest, res: Response) => {
       saved.push({
         assetId: asset.id,
         url: asset.url,
+        thumbUrl: asset.thumbUrl,
         kind: asset.kind,
         mimeType: asset.mimeType,
         width: asset.width,
@@ -1308,6 +1332,7 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
       assets: assets.map((a) => ({
         assetId: a.id,
         url: a.url,
+        thumbUrl: a.thumbUrl,
         kind: a.kind,
         mimeType: a.mimeType,
         width: a.width,
@@ -1349,6 +1374,7 @@ router.get("/asset/:assetId", requireAuth, (req: SessionRequest, res: Response) 
       asset: {
         assetId: asset.id,
         url: asset.url,
+        thumbUrl: asset.thumbUrl,
         kind: asset.kind,
         mimeType: asset.mimeType,
         width: asset.width,

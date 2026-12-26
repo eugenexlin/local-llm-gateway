@@ -15,12 +15,16 @@ export interface GalleryTileProps {
   pickerMode: boolean;
   alreadyPicked: boolean;
   canHover: boolean;
+  hiddenForHero?: boolean;
   onTileClick: (asset: GalleryAsset, flatIndex: number, e: React.MouseEvent) => void;
   onCheckClick: (asset: GalleryAsset, flatIndex: number, e: React.MouseEvent) => void;
   onTileMouseDown?: (flatIndex: number, isCheckTarget: boolean, e: React.MouseEvent) => void;
   onTileTouchStart?: (flatIndex: number, e: React.TouchEvent) => void;
   onNaturalDimensions?: (assetId: string, w: number, h: number) => void;
 }
+
+const CHECKERBOARD_BG =
+  "repeating-conic-gradient(rgba(128,128,128,0.22) 0% 25%, rgba(128,128,128,0.06) 0% 50%) 50% / 12px 12px";
 
 const GalleryTile: React.FC<GalleryTileProps> = React.memo(
   ({
@@ -34,6 +38,7 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
     pickerMode,
     alreadyPicked,
     canHover,
+    hiddenForHero = false,
     onTileClick,
     onCheckClick,
     onTileMouseDown,
@@ -42,6 +47,9 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
   }) => {
     const daysLeft = formatTrashDaysLeft(asset.deletedAt);
     const showCheckAtRest = !pickerMode && (isSelected || selectionMode);
+    const toolName = typeof asset.metadata?.tool === "string" ? asset.metadata.tool : "";
+    const isCutout = toolName === "cutout" || toolName === "smart_cutout";
+    const imgSrc = asset.thumbUrl || asset.url;
 
     return (
       <Box
@@ -65,6 +73,7 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
             ? "rgba(160, 92, 224, 0.16)"
             : "action.hover",
           borderRadius: isSquare ? 0 : "2px",
+          visibility: hiddenForHero ? "hidden" : "visible",
           transition: "background-color 140ms ease",
           ...(canHover && !pickerMode
             ? {
@@ -90,15 +99,23 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
             transition:
               "transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 150ms ease",
             opacity: asset.deletedAt ? 0.72 : alreadyPicked && pickerMode ? 0.48 : 1,
+            ...(isCutout ? { background: CHECKERBOARD_BG } : {}),
           }}
         >
           <Box
             component="img"
-            src={asset.url}
+            src={imgSrc}
             alt={typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt.slice(0, 80) : "Gallery image"}
             loading="lazy"
             decoding="async"
             draggable={false}
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (asset.thumbUrl && img.src !== asset.url && !img.dataset.thumbFallback) {
+                img.dataset.thumbFallback = "1";
+                img.src = asset.url;
+              }
+            }}
             onLoad={(e) => {
               if ((!asset.width || !asset.height) && onNaturalDimensions) {
                 const img = e.currentTarget;

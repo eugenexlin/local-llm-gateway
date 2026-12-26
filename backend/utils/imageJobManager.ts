@@ -18,6 +18,7 @@ export type ImageJobStatus =
 export interface ImageJobAsset {
   assetId: string;
   url: string;
+  thumbUrl: string;
   kind: "generated" | "edited";
   mimeType: string;
   width: number | null;
@@ -204,6 +205,10 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
             body.images = input.resolvedImages;
           }
           if (input.resolvedMask !== undefined) body.mask = input.resolvedMask;
+          if (!input.resolvedMask) {
+            if (input.width !== undefined) body.width = input.width;
+            if (input.height !== undefined) body.height = input.height;
+          }
           if (input.maskDilatePx !== undefined) body.mask_dilate_px = input.maskDilatePx;
           if (input.maskFeatherPx !== undefined) body.mask_feather_px = input.maskFeatherPx;
           if (input.inpaintMode !== undefined) body.inpaint_mode = input.inpaintMode;
@@ -275,6 +280,7 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
             job.assets.push({
               assetId: saved.id,
               url: saved.url,
+              thumbUrl: saved.thumbUrl,
               kind: saved.kind as "generated" | "edited",
               mimeType: saved.mimeType,
               width: saved.width,

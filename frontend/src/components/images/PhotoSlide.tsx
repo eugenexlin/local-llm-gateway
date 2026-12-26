@@ -1,13 +1,185 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
 import type { GalleryAsset } from "../../hooks/useImageApi";
+import { getFittedImageSize } from "./imageTransformUtils";
 import PhotoInfoPanel from "./PhotoInfoPanel";
 
-/** Static image element used by both the main slide and overlay layers. */
+const MAX_LOADED_URL_CACHE = 200;
+const loadedFullUrls = new Set<string>();
+
+export const markFullUrlLoaded = (url: string): void => {
+  if (loadedFullUrls.has(url)) return;
+  if (loadedFullUrls.size >= MAX_LOADED_URL_CACHE) {
+    const first = loadedFullUrls.values().next().value;
+    if (first) loadedFullUrls.delete(first);
+  }
+  loadedFullUrls.add(url);
+};
+
+export interface ProgressivePhotoImgProps {
+  asset: GalleryAsset;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  /** Fill parent container 100% (used inside explicitly-sized hero containers). */
+  fillContainer?: boolean;
+  alt?: string;
+  imgRef?: React.Ref<HTMLImageElement>;
+  wrapperRef?: React.Ref<HTMLDivElement>;
+  style?: React.CSSProperties;
+  onDoubleClick?: React.MouseEventHandler<HTMLElement>;
+  onMouseDown?: React.MouseEventHandler<HTMLElement>;
+}
+
+/**
+ * Progressive viewer image: renders the tiny already-decoded `thumbUrl` on
+ * frame 0 at the exact fitted dimensions, then swaps seamlessly to the full-res
+ * `url` the instant it finishes loading (unmounting the thumbnail so
+ * transparent cutouts never double-composite alpha edges).
+ */
+export const ProgressivePhotoImg: React.FC<ProgressivePhotoImgProps> = ({
+  asset,
+  viewportWidth = 0,
+  viewportHeight = 0,
+  fillContainer = false,
+  alt = "",
+  imgRef,
+  wrapperRef,
+  style,
+  onDoubleClick,
+  onMouseDown,
+}) => {
+  const hasThumb = Boolean(asset.thumbUrl && asset.thumbUrl !== asset.url);
+  const [fullLoaded, setFullLoaded] = useState(
+    () => !hasThumb || loadedFullUrls.has(asset.url),
+  );
+  const localImgRef = useRef<HTMLImageElement | null>(null);
+
+  const assignImgRef = useCallback(
+    (node: HTMLImageElement | null) => {
+      localImgRef.current = node;
+      if (typeof imgRef === "function") imgRef(node);
+      else if (imgRef && "current" in imgRef) {
+        (imgRef as React.MutableRefObject<HTMLImageElement | null>).current = node;
+      }
+    },
+    [imgRef],
+  );
+
+  useLayoutEffect(() => {
+    const already = !hasThumb || loadedFullUrls.has(asset.url);
+    if (already) {
+      setFullLoaded(true);
+      return;
+    }
+    const el = localImgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      markFullUrlLoaded(asset.url);
+      setFullLoaded(true);
+      return;
+    }
+    setFullLoaded(false);
+  }, [asset.url, hasThumb]);
+
+  const handleFullLoad = useCallback(() => {
+    markFullUrlLoaded(asset.url);
+    setFullLoaded(true);
+  }, [asset.url]);
+
+  const fitted =
+    !fillContainer &&
+    asset.width &&
+    asset.height &&
+    viewportWidth > 0 &&
+    viewportHeight > 0
+      ? getFittedImageSize(asset.width, asset.height, viewportWidth, viewportHeight)
+      : null;
+
+  if (fillContainer || fitted) {
+    return (
+      <div
+        ref={wrapperRef}
+        onDoubleClick={onDoubleClick}
+        onMouseDown={onMouseDown}
+        style={{
+          position: "relative",
+          width: fillContainer ? "100%" : fitted!.width,
+          height: fillContainer ? "100%" : fitted!.height,
+          flexShrink: 0,
+          ...style,
+        }}
+      >
+        {hasThumb && !fullLoaded && (
+          <img
+            src={asset.thumbUrl}
+            alt=""
+            draggable={false}
+            decoding="sync"
+            loading="eager"
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              display: "block",
+              pointerEvents: "none",
+            }}
+          />
+        )}
+        <img
+          ref={assignImgRef}
+          src={asset.url}
+          alt={alt}
+          data-viewer-image="true"
+          draggable={false}
+          decoding="async"
+          loading="eager"
+          onLoad={handleFullLoad}
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+            display: "block",
+            opacity: fullLoaded ? 1 : 0,
+          }}
+        />
+      </div>
+    );
+  }
+
+  // Fallback when natural dimensions are not yet known in metadata
+  return (
+    <img
+      ref={assignImgRef}
+      src={asset.url}
+      alt={alt}
+      data-viewer-image="true"
+      draggable={false}
+      decoding="async"
+      loading="eager"
+      onLoad={handleFullLoad}
+      onDoubleClick={onDoubleClick}
+      onMouseDown={onMouseDown}
+      style={{
+        maxWidth: "100%",
+        maxHeight: "100%",
+        objectFit: "contain",
+        display: "block",
+        ...style,
+      }}
+    />
+  );
+};
+
+/** Static image element used by both neighbour slides and overlay layers. */
 export const ImageSlide: React.FC<{
   asset: GalleryAsset;
+  viewportWidth?: number;
+  viewportHeight?: number;
   style?: React.CSSProperties;
-}> = ({ asset, style }) => (
+}> = ({ asset, viewportWidth, viewportHeight, style }) => (
   <Box
     sx={{
       position: "absolute",
@@ -20,19 +192,10 @@ export const ImageSlide: React.FC<{
       ...style,
     }}
   >
-    <img
-      src={asset.url}
-      alt=""
-      data-viewer-image="true"
-      draggable={false}
-      decoding="async"
-      loading="eager"
-      style={{
-        maxWidth: "100%",
-        maxHeight: "100%",
-        objectFit: "contain",
-        display: "block",
-      }}
+    <ProgressivePhotoImg
+      asset={asset}
+      viewportWidth={viewportWidth}
+      viewportHeight={viewportHeight}
     />
   </Box>
 );
@@ -246,7 +409,13 @@ export const MobilePhotoSlide: React.FC<MobilePhotoSlideProps> = ({
             justifyContent: "center",
           }}
         >
-          {imageContent ?? <ImageSlide asset={asset} />}
+          {imageContent ?? (
+            <ImageSlide
+              asset={asset}
+              viewportWidth={viewportWidth}
+              viewportHeight={viewportHeight}
+            />
+          )}
         </Box>
         {infoOpen && (
           <Box

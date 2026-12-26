@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import * as database from "../database";
 import { embedPngMetadata } from "./pngText";
+import { ensureThumbnail, unlinkThumbnailQuietly } from "./thumbnailer";
 
 export type MediaAssetKind = "upload" | "mask" | "generated" | "edited";
 
@@ -20,6 +21,7 @@ export interface MediaAssetRecord {
   createdAt: number;
   deletedAt: number | null;
   url: string;
+  thumbUrl: string;
 }
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -68,6 +70,7 @@ function rowToAsset(row: any): MediaAssetRecord {
     createdAt: row.created_at,
     deletedAt: row.deleted_at ?? null,
     url: `/api/media/${encodeURIComponent(row.id)}`,
+    thumbUrl: `/api/media/${encodeURIComponent(row.id)}/thumb`,
   };
 }
 
@@ -124,6 +127,14 @@ export function saveMediaAsset(input: {
     now,
   );
 
+  const thumbUrl = `/api/media/${encodeURIComponent(id)}/thumb`;
+  const tool = typeof input.metadata?.tool === "string" ? input.metadata.tool : "";
+  const isCutout = tool === "cutout" || tool === "smart_cutout";
+  // Pre-generate disk-cached thumbnail asynchronously (never blocks save response)
+  if (input.kind !== "mask") {
+    void ensureThumbnail(absPath, id, input.mimeType, isCutout);
+  }
+
   return {
     id,
     userId: input.userId,
@@ -138,6 +149,7 @@ export function saveMediaAsset(input: {
     createdAt: now,
     deletedAt: null,
     url: `/api/media/${encodeURIComponent(id)}`,
+    thumbUrl,
   };
 }
 
@@ -279,6 +291,7 @@ export function deleteMediaAssetForUser(
       .run(assetId, userId);
     if (res.changes > 0) {
       unlinkQuietly(found.diskPath);
+      unlinkThumbnailQuietly(found.diskPath, found.asset.id);
       return true;
     }
     return false;
@@ -329,7 +342,10 @@ export function bulkDeleteMediaAssetsForUser(
 
     for (const row of rows) {
       try {
-        unlinkQuietly(resolveAssetDiskPath(rowToAsset(row)));
+        const asset = rowToAsset(row);
+        const diskPath = resolveAssetDiskPath(asset);
+        unlinkQuietly(diskPath);
+        unlinkThumbnailQuietly(diskPath, asset.id);
       } catch {
         // ignore path resolution issues
       }
@@ -394,7 +410,9 @@ export function purgeExpiredMediaAssets(maxAgeMs: number): number {
   for (const row of rows) {
     try {
       const asset = rowToAsset(row);
-      unlinkQuietly(resolveAssetDiskPath(asset));
+      const diskPath = resolveAssetDiskPath(asset);
+      unlinkQuietly(diskPath);
+      unlinkThumbnailQuietly(diskPath, asset.id);
     } catch {
       // ignore path resolution issues during sweep
     }
@@ -421,7 +439,9 @@ export function deleteMediaAssetsForConversation(
   for (const row of rows) {
     const asset = rowToAsset(row);
     try {
-      unlinkQuietly(resolveAssetDiskPath(asset));
+      const diskPath = resolveAssetDiskPath(asset);
+      unlinkQuietly(diskPath);
+      unlinkThumbnailQuietly(diskPath, asset.id);
     } catch {
       // ignore invalid path
     }
