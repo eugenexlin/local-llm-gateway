@@ -14,7 +14,11 @@ import {
   startImageJob,
   type InpaintMode,
 } from "../utils/imageJobManager";
-import { getAggregatedVisionCapabilities } from "../utils/flexTelemetry";
+import {
+  findCutoutServerBaseUrl,
+  findSegmentServerBaseUrl,
+  getAggregatedVisionCapabilities,
+} from "../utils/flexTelemetry";
 import {
   saveMediaAsset,
   getMediaAssetForUser,
@@ -201,6 +205,432 @@ router.get("/capabilities", requireAuth, (req: SessionRequest, res: Response) =>
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ error: "Unauthorized" });
   return res.json(getAggregatedVisionCapabilities());
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/images/cutout — Subject extraction (BiRefNet RGBA PNG)    */
+/* ------------------------------------------------------------------ */
+
+router.post("/cutout", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const {
+      assetId,
+      image,
+      mask,
+      cropToSubject = false,
+      refineForeground = true,
+      returnMask = false,
+      maskOnly = false,
+      cropMarginPx = 8,
+      edgeOffsetPx = 0,
+      edgeFeatherPx = 0,
+      roi,
+    } = req.body as {
+      assetId?: string;
+      image?: string;
+      mask?: string;
+      cropToSubject?: boolean;
+      refineForeground?: boolean;
+      returnMask?: boolean;
+      maskOnly?: boolean;
+      cropMarginPx?: number;
+      edgeOffsetPx?: number;
+      edgeFeatherPx?: number;
+      roi?: { x: number; y: number; w: number; h: number } | null;
+    };
+
+    let imageB64: string | null = null;
+    if (assetId && typeof assetId === "string") {
+      const found = getMediaAssetForUser(assetId, userId);
+      if (!found || !fs.existsSync(found.diskPath)) {
+        return res.status(404).json({ error: "Source image asset not found" });
+      }
+      imageB64 = fs.readFileSync(found.diskPath).toString("base64");
+    } else if (image && typeof image === "string") {
+      const match = image.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+      imageB64 = match ? match[1] : image;
+    }
+
+    if (!imageB64) {
+      return res.status(400).json({ error: "`assetId` or `image` is required" });
+    }
+
+    let maskB64: string | undefined;
+    if (mask && typeof mask === "string") {
+      const m = mask.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+      maskB64 = m ? m[1] : mask;
+    }
+
+    const server = maskB64
+      ? (findCutoutServerBaseUrl() ??
+        findSegmentServerBaseUrl() ??
+        (() => {
+          const fallback = selectImageModel();
+          return fallback ? { baseUrl: fallback.baseUrl, model: "custom-mask" } : null;
+        })())
+      : findCutoutServerBaseUrl();
+    if (!server) {
+      return res.status(503).json({
+        error: "Subject Cutout is not available — no connected server provides a cutout model (BiRefNet).",
+      });
+    }
+
+    const validRoi =
+      roi &&
+      typeof roi.x === "number" &&
+      typeof roi.y === "number" &&
+      typeof roi.w === "number" &&
+      typeof roi.h === "number" &&
+      roi.w > 0.01 &&
+      roi.h > 0.01
+        ? { x: roi.x, y: roi.y, w: roi.w, h: roi.h }
+        : undefined;
+
+    const gatewayRequestId = mintGatewayRequestId();
+    const { statusCode, json } = await proxyImageRequest(
+      server.baseUrl,
+      "/images/cutout",
+      {
+        image: imageB64,
+        ...(maskB64 ? { mask: maskB64 } : {}),
+        crop_to_subject: Boolean(cropToSubject),
+        refine_foreground: refineForeground !== false,
+        return_mask: Boolean(returnMask || maskOnly),
+        mask_only: Boolean(maskOnly),
+        crop_margin_px: typeof cropMarginPx === "number" ? Math.max(0, Math.round(cropMarginPx)) : 8,
+        edge_offset_px: typeof edgeOffsetPx === "number" ? Math.max(-24, Math.min(24, Math.round(edgeOffsetPx))) : 0,
+        edge_feather_px: typeof edgeFeatherPx === "number" ? Math.max(0, Math.min(24, Math.round(edgeFeatherPx))) : 0,
+        ...(validRoi ? { roi: validRoi } : {}),
+      },
+      gatewayRequestId,
+    );
+
+    if (statusCode < 200 || statusCode >= 400) {
+      return res.status(statusCode).json({
+        error: "Upstream cutout request failed",
+        detail: json,
+      });
+    }
+
+    const first = (json.data || [])[0] as { b64_json?: string; mask_b64_json?: string } | undefined;
+    const raw = json as UpstreamImageResponse & {
+      orig_width?: number;
+      orig_height?: number;
+      bbox?: { x: number; y: number; w: number; h: number };
+    };
+
+    if (maskOnly) {
+      if (!first?.mask_b64_json) {
+        return res.status(502).json({ error: "Upstream cutout returned empty mask data" });
+      }
+      return res.json({
+        maskDataUrl: `data:image/png;base64,${first.mask_b64_json}`,
+        bbox: raw.bbox ?? null,
+        origWidth: raw.orig_width ?? raw.width ?? null,
+        origHeight: raw.orig_height ?? raw.height ?? null,
+        timings_ms: raw.timings_ms,
+      });
+    }
+
+    const pngBuf = first?.b64_json ? decodeBase64(first.b64_json) : null;
+    if (!pngBuf) {
+      return res.status(502).json({ error: "Upstream cutout returned empty image data" });
+    }
+    const saved = saveMediaAsset({
+      userId,
+      conversationId: null,
+      kind: "edited",
+      mimeType: "image/png",
+      data: pngBuf,
+      width: raw.width ?? null,
+      height: raw.height ?? null,
+      metadata: {
+        tool: "cutout",
+        model: raw.model || server.model,
+        ...(assetId ? { sourceAssetId: assetId } : {}),
+        cropToSubject: Boolean(cropToSubject),
+        refineForeground: refineForeground !== false,
+        bbox: raw.bbox,
+        timings_ms: raw.timings_ms,
+        created: raw.created,
+      },
+    });
+
+    return res.json({
+      asset: {
+        assetId: saved.id,
+        url: saved.url,
+        kind: saved.kind,
+        mimeType: saved.mimeType,
+        width: saved.width,
+        height: saved.height,
+        sizeBytes: saved.sizeBytes,
+        createdAt: saved.createdAt,
+        deletedAt: saved.deletedAt,
+        conversationId: saved.conversationId,
+        metadata: saved.metadata,
+      },
+      ...(first?.mask_b64_json ? { maskDataUrl: `data:image/png;base64,${first.mask_b64_json}` } : {}),
+      bbox: raw.bbox ?? null,
+      origWidth: raw.orig_width ?? raw.width ?? null,
+      origHeight: raw.orig_height ?? raw.height ?? null,
+      timings_ms: raw.timings_ms,
+    });
+  } catch (error) {
+    console.error("Error running subject cutout:", error);
+    return res.status(500).json({ error: "Failed to run subject cutout" });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/images/segment — Interactive tap/box segmentation (SAM2.1) */
+/* ------------------------------------------------------------------ */
+
+router.post("/segment", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const {
+      assetId,
+      image,
+      points,
+      box,
+      groups,
+      scope,
+      multimaskOutput = true,
+      returnCutoutRgba = false,
+      cropToSubject = false,
+      refineForeground = true,
+      cropMarginPx = 8,
+    } = req.body as {
+      assetId?: string;
+      image?: string;
+      points?: Array<{ x: number; y: number; label?: number }>;
+      box?: { x: number; y: number; w: number; h: number } | null;
+      scope?: string;
+      groups?: Array<{
+        points?: Array<{ x: number; y: number; label?: number }>;
+        box?: { x: number; y: number; w: number; h: number } | null;
+        scope?: string;
+        exclude?: boolean;
+      }>;
+      multimaskOutput?: boolean;
+      returnCutoutRgba?: boolean;
+      cropToSubject?: boolean;
+      refineForeground?: boolean;
+      cropMarginPx?: number;
+    };
+
+    let imageB64: string | null = null;
+    if (assetId && typeof assetId === "string") {
+      const found = getMediaAssetForUser(assetId, userId);
+      if (!found || !fs.existsSync(found.diskPath)) {
+        return res.status(404).json({ error: "Source image asset not found" });
+      }
+      imageB64 = fs.readFileSync(found.diskPath).toString("base64");
+    } else if (image && typeof image === "string") {
+      const match = image.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+      imageB64 = match ? match[1] : image;
+    }
+
+    if (!imageB64) {
+      return res.status(400).json({ error: "`assetId` or `image` is required" });
+    }
+
+    const sanitizePoints = (rawPts: unknown) =>
+      Array.isArray(rawPts)
+        ? rawPts
+            .filter(
+              (p): p is { x: number; y: number; label?: number } =>
+                Boolean(p) &&
+                typeof (p as { x?: unknown }).x === "number" &&
+                typeof (p as { y?: unknown }).y === "number" &&
+                Number.isFinite((p as { x: number }).x) &&
+                Number.isFinite((p as { y: number }).y),
+            )
+            .slice(0, 64)
+            .map((p) => ({
+              x: Math.max(0, Math.min(1, p.x)),
+              y: Math.max(0, Math.min(1, p.y)),
+              label: p.label === 0 ? 0 : 1,
+            }))
+        : [];
+
+    const sanitizeBox = (b: unknown) =>
+      b &&
+      typeof (b as { x?: unknown }).x === "number" &&
+      typeof (b as { y?: unknown }).y === "number" &&
+      typeof (b as { w?: unknown }).w === "number" &&
+      typeof (b as { h?: unknown }).h === "number" &&
+      (b as { w: number }).w > 0.005 &&
+      (b as { h: number }).h > 0.005
+        ? {
+            x: (b as { x: number }).x,
+            y: (b as { y: number }).y,
+            w: (b as { w: number }).w,
+            h: (b as { h: number }).h,
+          }
+        : undefined;
+
+    const sanitizeScope = (s: unknown): "auto" | "whole" | "medium" | "part" | undefined => {
+      if (typeof s !== "string") return undefined;
+      const v = s.trim().toLowerCase();
+      if (v === "auto" || v === "whole" || v === "medium" || v === "part") return v;
+      return undefined;
+    };
+
+    const validGroups = Array.isArray(groups)
+      ? groups
+          .slice(0, 24)
+          .map((g) => {
+            const gPts = sanitizePoints(g?.points);
+            const gBox = sanitizeBox(g?.box);
+            const gScope = sanitizeScope(g?.scope);
+            const gExclude = Boolean(g?.exclude);
+            return gPts.length > 0 || gBox
+              ? {
+                  points: gPts,
+                  ...(gBox ? { box: gBox } : {}),
+                  ...(gScope ? { scope: gScope } : {}),
+                  ...(gExclude ? { exclude: true } : {}),
+                }
+              : null;
+          })
+          .filter(
+            (
+              g,
+            ): g is {
+              points: Array<{ x: number; y: number; label: number }>;
+              box?: { x: number; y: number; w: number; h: number };
+              scope?: "auto" | "whole" | "medium" | "part";
+              exclude?: boolean;
+            } => Boolean(g),
+          )
+      : [];
+
+    const validPoints = sanitizePoints(points);
+    const validBox = sanitizeBox(box);
+    const validScope = sanitizeScope(scope);
+
+    if (validGroups.length === 0 && validPoints.length === 0 && !validBox) {
+      return res.status(400).json({ error: "At least one point, group, or box prompt is required" });
+    }
+
+    const server = findSegmentServerBaseUrl();
+    if (!server) {
+      return res.status(503).json({
+        error: "Smart Select is not available — no connected server provides a segmentation model (SAM 2.1).",
+      });
+    }
+
+    const gatewayRequestId = mintGatewayRequestId();
+    const { statusCode, json } = await proxyImageRequest(
+      server.baseUrl,
+      "/images/segment",
+      {
+        image: imageB64,
+        ...(validGroups.length > 0
+          ? { groups: validGroups }
+          : {
+              points: validPoints,
+              ...(validBox ? { box: validBox } : {}),
+              ...(validScope ? { scope: validScope } : {}),
+            }),
+        multimask_output: multimaskOutput !== false,
+        return_cutout_rgba: Boolean(returnCutoutRgba),
+        crop_to_subject: Boolean(cropToSubject),
+        refine_foreground: refineForeground !== false,
+        crop_margin_px: typeof cropMarginPx === "number" ? Math.max(0, Math.round(cropMarginPx)) : 8,
+      },
+      gatewayRequestId,
+    );
+
+    if (statusCode < 200 || statusCode >= 400) {
+      return res.status(statusCode).json({
+        error: "Upstream segmentation request failed",
+        detail: json,
+      });
+    }
+
+    const first = (json.data || [])[0] as {
+      b64_json?: string;
+      mask_b64_json?: string;
+      exclude_mask_b64_json?: string;
+    } | undefined;
+    if (!first?.mask_b64_json && !first?.exclude_mask_b64_json) {
+      return res.status(502).json({ error: "Upstream segment returned empty mask data" });
+    }
+
+    const raw = json as UpstreamImageResponse & {
+      orig_width?: number;
+      orig_height?: number;
+      bbox?: { x: number; y: number; w: number; h: number };
+      iou_score?: number;
+      cache_hit?: boolean;
+    };
+
+    let savedAsset: Record<string, unknown> | undefined;
+    if (returnCutoutRgba && first.b64_json) {
+      const pngBuf = decodeBase64(first.b64_json);
+      if (pngBuf) {
+        const saved = saveMediaAsset({
+          userId,
+          conversationId: null,
+          kind: "edited",
+          mimeType: "image/png",
+          data: pngBuf,
+          width: raw.width ?? null,
+          height: raw.height ?? null,
+          metadata: {
+            tool: "smart_cutout",
+            model: raw.model || server.model,
+            ...(assetId ? { sourceAssetId: assetId } : {}),
+            cropToSubject: Boolean(cropToSubject),
+            refineForeground: refineForeground !== false,
+            pointsCount: validPoints.length,
+            iouScore: raw.iou_score,
+            bbox: raw.bbox,
+            timings_ms: raw.timings_ms,
+            created: raw.created,
+          },
+        });
+        savedAsset = {
+          assetId: saved.id,
+          url: saved.url,
+          kind: saved.kind,
+          mimeType: saved.mimeType,
+          width: saved.width,
+          height: saved.height,
+          sizeBytes: saved.sizeBytes,
+          createdAt: saved.createdAt,
+          deletedAt: saved.deletedAt,
+          conversationId: saved.conversationId,
+          metadata: saved.metadata,
+        };
+      }
+    }
+
+    return res.json({
+      maskDataUrl: first.mask_b64_json ? `data:image/png;base64,${first.mask_b64_json}` : "",
+      ...(first.exclude_mask_b64_json
+        ? { excludeMaskDataUrl: `data:image/png;base64,${first.exclude_mask_b64_json}` }
+        : {}),
+      ...(savedAsset ? { asset: savedAsset } : {}),
+      bbox: raw.bbox ?? null,
+      iouScore: typeof raw.iou_score === "number" ? raw.iou_score : null,
+      cacheHit: Boolean(raw.cache_hit),
+      origWidth: raw.orig_width ?? raw.width ?? null,
+      origHeight: raw.orig_height ?? raw.height ?? null,
+      timings_ms: raw.timings_ms,
+    });
+  } catch (error) {
+    console.error("Error running interactive segmentation:", error);
+    return res.status(500).json({ error: "Failed to run interactive segmentation" });
+  }
 });
 
 /* ------------------------------------------------------------------ */

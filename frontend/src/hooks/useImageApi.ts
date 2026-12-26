@@ -32,6 +32,116 @@ export interface VisionCapabilities {
   cutout: { available: boolean; model?: string; reason?: string };
 }
 
+export interface NormalizedRoi {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ImageCutoutParams {
+  assetId?: string;
+  image?: string;
+  mask?: string;
+  cropToSubject?: boolean;
+  refineForeground?: boolean;
+  returnMask?: boolean;
+  maskOnly?: boolean;
+  cropMarginPx?: number;
+  edgeOffsetPx?: number;
+  edgeFeatherPx?: number;
+  roi?: NormalizedRoi | null;
+}
+
+export interface ImageCutoutResponse {
+  asset?: GalleryAsset;
+  maskDataUrl?: string;
+  bbox: { x: number; y: number; w: number; h: number } | null;
+  origWidth: number | null;
+  origHeight: number | null;
+  timings_ms?: Record<string, number>;
+}
+
+export type SegmentMaskScope = "whole" | "medium" | "part" | "auto";
+
+export interface SegmentPointPrompt {
+  id?: string;
+  x: number;
+  y: number;
+  label: 0 | 1;
+  scope?: SegmentMaskScope;
+}
+
+export interface SegmentBoxPrompt {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  exclude?: boolean;
+}
+
+export interface SegmentPromptGroup {
+  points: Array<{ x: number; y: number; label: 0 | 1 }>;
+  box?: NormalizedRoi | null;
+  scope?: SegmentMaskScope;
+  exclude?: boolean;
+}
+
+/**
+ * Converts user click pins and dragged boxes into independent SAM 2 object groups.
+ * Both Include (+) and Exclude (-) pins decode the object tapped at that location
+ * using the pin's own scope, returning separate include and exclude masks so excludes
+ * cleanly subtract from any existing selection (BiRefNet, Brush, Lasso, or earlier pins).
+ */
+export function buildSegmentGroupsFromPrompts(
+  pins: SegmentPointPrompt[],
+  boxes: SegmentBoxPrompt[] = [],
+): SegmentPromptGroup[] {
+  const groups: SegmentPromptGroup[] = [];
+  for (const p of pins) {
+    groups.push({
+      points: [{ x: p.x, y: p.y, label: 1 }],
+      scope: p.scope ?? "whole",
+      exclude: p.label === 0,
+    });
+  }
+  for (const b of boxes) {
+    groups.push({
+      points: [],
+      box: { x: b.x, y: b.y, w: b.w, h: b.h },
+      exclude: Boolean(b.exclude),
+    });
+  }
+  return groups;
+}
+
+export interface ImageSegmentParams {
+  assetId?: string;
+  image?: string;
+  points?: SegmentPointPrompt[];
+  box?: NormalizedRoi | null;
+  groups?: SegmentPromptGroup[];
+  scope?: SegmentMaskScope;
+  multimaskOutput?: boolean;
+  returnCutoutRgba?: boolean;
+  cropToSubject?: boolean;
+  refineForeground?: boolean;
+  cropMarginPx?: number;
+}
+
+export interface ImageSegmentResponse {
+  maskDataUrl: string;
+  excludeMaskDataUrl?: string;
+  asset?: GalleryAsset;
+  bbox: { x: number; y: number; w: number; h: number } | null;
+  iouScore: number | null;
+  cacheHit: boolean;
+  origWidth: number | null;
+  origHeight: number | null;
+  timings_ms?: Record<string, number>;
+}
+
 export interface ImageEditParams {
   model: string;
   images: (string | { assetId?: string; dataUrl?: string })[];
@@ -312,6 +422,32 @@ export function useImageApi() {
     return request<VisionCapabilities>(`${API_BASE}/capabilities`);
   }, []);
 
+  const cutout = useCallback(async (params: ImageCutoutParams): Promise<ImageCutoutResponse> => {
+    setError(null);
+    try {
+      return await request<ImageCutoutResponse>(`${API_BASE}/cutout`, {
+        method: "POST",
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }, []);
+
+  const segment = useCallback(async (params: ImageSegmentParams): Promise<ImageSegmentResponse> => {
+    setError(null);
+    try {
+      return await request<ImageSegmentResponse>(`${API_BASE}/segment`, {
+        method: "POST",
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }, []);
+
   return useMemo(
     () => ({
       generating,
@@ -330,6 +466,8 @@ export function useImageApi() {
       cancelServerJob,
       getAsset,
       getCapabilities,
+      cutout,
+      segment,
     }),
     [
       generating,
@@ -348,6 +486,8 @@ export function useImageApi() {
       cancelServerJob,
       getAsset,
       getCapabilities,
+      cutout,
+      segment,
     ],
   );
 }

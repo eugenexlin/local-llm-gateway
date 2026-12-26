@@ -1,14 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MASK_BRUSH_COLOR } from "../components/images/maskUtils";
 
-export type MaskToolMode = "brush" | "eraser" | "pan";
+export type MaskToolMode = "brush" | "eraser" | "lasso" | "smart_select" | "pan";
 
 const MAX_UNDO_STEPS = 30;
-/**
- * Cap internal mask canvas to 1536px on the long edge (exact aspect ratio).
- * Inference resizes the mask cleanly into full-res crop space, while keeping
- * painting, undo snapshots, and PNG export instantaneous on 4000x3000+ photos.
- */
 const MAX_MASK_WORK_DIM = 1536;
 
 // RGB for MASK_BRUSH_COLOR (#4d9fff)
@@ -16,7 +11,12 @@ const BRUSH_R = 77;
 const BRUSH_G = 159;
 const BRUSH_B = 255;
 
-interface UseMaskCanvasOptions {
+interface HistoryEntry<TMeta> {
+  imageData: ImageData;
+  meta: TMeta | null;
+}
+
+interface UseMaskCanvasOptions<TMeta = unknown> {
   open: boolean;
   sourceUrl: string;
   width: number;
@@ -26,15 +26,46 @@ interface UseMaskCanvasOptions {
   tool: MaskToolMode;
   displayCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   onReadyDims: (natW: number, natH: number) => void;
+  getHistoryMeta?: () => TMeta | null;
+  onRestoreHistoryMeta?: (meta: TMeta | null, hasMaskPixels: boolean) => void;
+}
+
+function loadMaskAlphaPlane(dataUrl: string, w: number, h: number): Promise<Uint8ClampedArray | null> {
+  return new Promise((resolve) => {
+    if (!dataUrl) return resolve(null);
+    const img = new Image();
+    img.onload = () => {
+      const tmp = document.createElement("canvas");
+      tmp.width = w;
+      tmp.height = h;
+      const tctx = tmp.getContext("2d", { willReadFrequently: true });
+      if (!tctx) return resolve(null);
+      tctx.drawImage(img, 0, 0, w, h);
+      const raw = tctx.getImageData(0, 0, w, h).data;
+      const out = new Uint8ClampedArray(w * h);
+      for (let i = 0, p = 0; i < raw.length; i += 4, p++) {
+        out[p] = raw[i] >= 4 ? raw[i] : 0;
+      }
+      resolve(out);
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function checkImageDataHasAlpha(img: ImageData): boolean {
+  const d = img.data;
+  for (let i = 3; i < d.length; i += 4) {
+    if (d[i] >= 4) return true;
+  }
+  return false;
 }
 
 /**
- * Lightweight direct-paint mask canvas hook.
- * Renders strokes directly onto the transparent overlay <canvas> (positioned over
- * a GPU-composited <img>) at <=1536px working resolution, eliminating per-frame
- * 12MP full-image redraws and multi-canvas blits.
+ * Lightweight direct-paint mask canvas hook with a unified Undo/Redo stack that
+ * snapshots both raw mask pixels and optional caller metadata (e.g. Smart Select pins/boxes).
  */
-export function useMaskCanvas({
+export function useMaskCanvas<TMeta = unknown>({
   open,
   sourceUrl,
   width,
@@ -44,11 +75,17 @@ export function useMaskCanvas({
   tool,
   displayCanvasRef,
   onReadyDims,
-}: UseMaskCanvasOptions) {
+  getHistoryMeta,
+  onRestoreHistoryMeta,
+}: UseMaskCanvasOptions<TMeta>) {
   const sourceImgRef = useRef<HTMLImageElement | null>(null);
-  const undoStackRef = useRef<ImageData[]>([]);
-  const redoStackRef = useRef<ImageData[]>([]);
+  const undoStackRef = useRef<Array<HistoryEntry<TMeta>>>([]);
+  const redoStackRef = useRef<Array<HistoryEntry<TMeta>>>([]);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const getMetaRef = useRef(getHistoryMeta);
+  const restoreMetaRef = useRef(onRestoreHistoryMeta);
+  getMetaRef.current = getHistoryMeta;
+  restoreMetaRef.current = onRestoreHistoryMeta;
 
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -68,7 +105,6 @@ export function useMaskCanvas({
     return { dc, ctx };
   }, [displayCanvasRef]);
 
-  // Load source image dimensions & optional initial black/white mask
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -107,33 +143,26 @@ export function useMaskCanvas({
       };
 
       if (initialMaskDataUrl && pair) {
-        const maskImg = new Image();
-        maskImg.onload = () => {
-          if (cancelled) return;
-          const tmp = document.createElement("canvas");
-          tmp.width = workW;
-          tmp.height = workH;
-          const tmpCtx = tmp.getContext("2d", { willReadFrequently: true });
-          if (tmpCtx) {
-            tmpCtx.drawImage(maskImg, 0, 0, workW, workH);
-            const raw = tmpCtx.getImageData(0, 0, workW, workH);
-            const out = pair.ctx.createImageData(workW, workH);
-            const src = raw.data;
-            const dst = out.data;
-            for (let i = 0; i < src.length; i += 4) {
-              if (src[i] > 127) {
-                dst[i] = BRUSH_R;
-                dst[i + 1] = BRUSH_G;
-                dst[i + 2] = BRUSH_B;
-                dst[i + 3] = 255;
+        loadMaskAlphaPlane(initialMaskDataUrl, workW, workH)
+          .then((plane) => {
+            if (cancelled) return;
+            if (plane) {
+              const out = pair.ctx.createImageData(workW, workH);
+              const dst = out.data;
+              for (let p = 0, i = 0; p < plane.length; p++, i += 4) {
+                const a = plane[p];
+                if (a >= 4) {
+                  dst[i] = BRUSH_R;
+                  dst[i + 1] = BRUSH_G;
+                  dst[i + 2] = BRUSH_B;
+                  dst[i + 3] = a;
+                }
               }
+              pair.ctx.putImageData(out, 0, 0);
             }
-            pair.ctx.putImageData(out, 0, 0);
-          }
-          finish();
-        };
-        maskImg.onerror = finish;
-        maskImg.src = initialMaskDataUrl;
+            finish();
+          })
+          .catch(finish);
       } else {
         finish();
       }
@@ -148,14 +177,24 @@ export function useMaskCanvas({
     };
   }, [open, sourceUrl, width, height, initialMaskDataUrl, getCtx, onReadyDims, syncHistory]);
 
-  const pushUndoSnapshot = useCallback(() => {
+  const captureCurrentMask = useCallback((): ImageData | null => {
     const pair = getCtx();
-    if (!pair) return;
-    const snap = pair.ctx.getImageData(0, 0, pair.dc.width, pair.dc.height);
-    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), snap];
-    redoStackRef.current = [];
-    syncHistory();
-  }, [getCtx, syncHistory]);
+    if (!pair || pair.dc.width === 0 || pair.dc.height === 0) return null;
+    return pair.ctx.getImageData(0, 0, pair.dc.width, pair.dc.height);
+  }, [getCtx]);
+
+  const pushUndoSnapshot = useCallback(
+    (explicitMeta?: TMeta | null) => {
+      const pair = getCtx();
+      if (!pair) return;
+      const snap = pair.ctx.getImageData(0, 0, pair.dc.width, pair.dc.height);
+      const meta = explicitMeta !== undefined ? explicitMeta : (getMetaRef.current?.() ?? null);
+      undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), { imageData: snap, meta }];
+      redoStackRef.current = [];
+      syncHistory();
+    },
+    [getCtx, syncHistory],
+  );
 
   const undo = useCallback(
     (discardRedo = false) => {
@@ -164,11 +203,13 @@ export function useMaskCanvas({
       if (!pair || stack.length === 0) return;
       if (!discardRedo) {
         const cur = pair.ctx.getImageData(0, 0, pair.dc.width, pair.dc.height);
-        redoStackRef.current = [...redoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), cur];
+        const curMeta = getMetaRef.current?.() ?? null;
+        redoStackRef.current = [...redoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), { imageData: cur, meta: curMeta }];
       }
       const prev = stack[stack.length - 1];
       undoStackRef.current = stack.slice(0, -1);
-      pair.ctx.putImageData(prev, 0, 0);
+      pair.ctx.putImageData(prev.imageData, 0, 0);
+      restoreMetaRef.current?.(prev.meta, checkImageDataHasAlpha(prev.imageData));
       syncHistory();
     },
     [getCtx, syncHistory],
@@ -179,19 +220,24 @@ export function useMaskCanvas({
     const stack = redoStackRef.current;
     if (!pair || stack.length === 0) return;
     const cur = pair.ctx.getImageData(0, 0, pair.dc.width, pair.dc.height);
-    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), cur];
+    const curMeta = getMetaRef.current?.() ?? null;
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_STEPS - 1)), { imageData: cur, meta: curMeta }];
     const next = stack[stack.length - 1];
     redoStackRef.current = stack.slice(0, -1);
-    pair.ctx.putImageData(next, 0, 0);
+    pair.ctx.putImageData(next.imageData, 0, 0);
+    restoreMetaRef.current?.(next.meta, checkImageDataHasAlpha(next.imageData));
     syncHistory();
   }, [getCtx, syncHistory]);
 
-  const clear = useCallback(() => {
-    const pair = getCtx();
-    if (!pair) return;
-    pushUndoSnapshot();
-    pair.ctx.clearRect(0, 0, pair.dc.width, pair.dc.height);
-  }, [getCtx, pushUndoSnapshot]);
+  const clear = useCallback(
+    (pushUndo = true) => {
+      const pair = getCtx();
+      if (!pair) return;
+      if (pushUndo) pushUndoSnapshot();
+      pair.ctx.clearRect(0, 0, pair.dc.width, pair.dc.height);
+    },
+    [getCtx, pushUndoSnapshot],
+  );
 
   const invert = useCallback(() => {
     const pair = getCtx();
@@ -240,40 +286,175 @@ export function useMaskCanvas({
     [brushRadius, getCtx, tool],
   );
 
+  const applyLassoPolygon = useCallback(
+    (points: Array<{ x: number; y: number }>, mode: "add" | "subtract") => {
+      if (points.length < 3) return;
+      const pair = getCtx();
+      if (!pair) return;
+      const { dc, ctx } = pair;
+      pushUndoSnapshot();
+      ctx.save();
+      ctx.globalCompositeOperation = mode === "subtract" ? "destination-out" : "source-over";
+      ctx.fillStyle = MASK_BRUSH_COLOR;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x * dc.width, points[0].y * dc.height);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x * dc.width, points[i].y * dc.height);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    },
+    [getCtx, pushUndoSnapshot],
+  );
+
+  const applyMaskFromDataUrl = useCallback(
+    async (maskDataUrl: string, pushUndo = true): Promise<boolean> => {
+      const pair = getCtx();
+      if (!pair || pair.dc.width === 0 || pair.dc.height === 0) return false;
+      const plane = await loadMaskAlphaPlane(maskDataUrl, pair.dc.width, pair.dc.height);
+      if (!plane) return false;
+      if (pushUndo) pushUndoSnapshot();
+      const out = pair.ctx.createImageData(pair.dc.width, pair.dc.height);
+      const dst = out.data;
+      let any = false;
+      for (let p = 0, i = 0; p < plane.length; p++, i += 4) {
+        const a = plane[p];
+        if (a >= 4) {
+          any = true;
+          dst[i] = BRUSH_R;
+          dst[i + 1] = BRUSH_G;
+          dst[i + 2] = BRUSH_B;
+          dst[i + 3] = a;
+        }
+      }
+      pair.ctx.putImageData(out, 0, 0);
+      return any;
+    },
+    [getCtx, pushUndoSnapshot],
+  );
+
+  const compositeSmartSession = useCallback(
+    async (
+      baseMask: ImageData | null,
+      includeMaskUrl: string | null,
+      excludeMaskUrl: string | null,
+    ): Promise<boolean> => {
+      const pair = getCtx();
+      if (!pair || pair.dc.width === 0 || pair.dc.height === 0) return false;
+      const w = pair.dc.width;
+      const h = pair.dc.height;
+      const [incPlane, excPlane] = await Promise.all([
+        includeMaskUrl ? loadMaskAlphaPlane(includeMaskUrl, w, h) : Promise.resolve(null),
+        excludeMaskUrl ? loadMaskAlphaPlane(excludeMaskUrl, w, h) : Promise.resolve(null),
+      ]);
+      const baseData = baseMask && baseMask.width === w && baseMask.height === h ? baseMask.data : null;
+      const out = pair.ctx.createImageData(w, h);
+      const dst = out.data;
+      let any = false;
+      const total = w * h;
+      for (let p = 0, i = 0; p < total; p++, i += 4) {
+        const bA = baseData ? baseData[i + 3] : 0;
+        const iA = incPlane ? incPlane[p] : 0;
+        const eA = excPlane ? excPlane[p] : 0;
+        let combined = bA > iA ? bA : iA;
+        if (eA > 0 && combined > 0) {
+          combined = Math.round(combined * (1 - eA / 255));
+        }
+        if (combined >= 4) {
+          any = true;
+          dst[i] = BRUSH_R;
+          dst[i + 1] = BRUSH_G;
+          dst[i + 2] = BRUSH_B;
+          dst[i + 3] = combined;
+        }
+      }
+      pair.ctx.putImageData(out, 0, 0);
+      return any;
+    },
+    [getCtx],
+  );
+
+  const restoreMaskImageData = useCallback(
+    (imgData: ImageData | null): boolean => {
+      const pair = getCtx();
+      if (!pair) return false;
+      if (!imgData) {
+        pair.ctx.clearRect(0, 0, pair.dc.width, pair.dc.height);
+        return false;
+      }
+      pair.ctx.putImageData(imgData, 0, 0);
+      return checkImageDataHasAlpha(imgData);
+    },
+    [getCtx],
+  );
+
   const exportMaskBlob = useCallback((): Promise<Blob | null> => {
     return new Promise((resolve) => {
-      const dc = displayCanvasRef.current;
-      if (!dc || dc.width === 0 || dc.height === 0) return resolve(null);
+      const pair = getCtx();
+      if (!pair || pair.dc.width === 0 || pair.dc.height === 0) return resolve(null);
+      const { dc, ctx: srcCtx } = pair;
       const exportCv = document.createElement("canvas");
       exportCv.width = dc.width;
       exportCv.height = dc.height;
       const ctx = exportCv.getContext("2d");
       if (!ctx) return resolve(null);
-      // Convert painted mask strokes -> crisp white (#ffffff) over solid black (#000000)
-      ctx.drawImage(dc, 0, 0);
-      ctx.globalCompositeOperation = "source-in";
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, exportCv.width, exportCv.height);
-      ctx.globalCompositeOperation = "destination-over";
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, exportCv.width, exportCv.height);
+      const srcData = srcCtx.getImageData(0, 0, dc.width, dc.height).data;
+      const outImg = ctx.createImageData(dc.width, dc.height);
+      const dst = outImg.data;
+      for (let i = 0; i < srcData.length; i += 4) {
+        const a = srcData[i + 3];
+        dst[i] = a;
+        dst[i + 1] = a;
+        dst[i + 2] = a;
+        dst[i + 3] = 255;
+      }
+      ctx.putImageData(outImg, 0, 0);
       exportCv.toBlob((blob) => resolve(blob), "image/png");
     });
-  }, [displayCanvasRef]);
+  }, [getCtx]);
 
+  const canUndo = undoStackRef.current.length > 0;
+  const canRedo = redoStackRef.current.length > 0;
   void historyVersion;
-  return {
-    ready,
-    loadError,
-    sourceImgRef,
-    canUndo: undoStackRef.current.length > 0,
-    canRedo: redoStackRef.current.length > 0,
-    pushUndoSnapshot,
-    undo,
-    redo,
-    clear,
-    invert,
-    paintSegment,
-    exportMaskBlob,
-  };
+
+  return useMemo(
+    () => ({
+      ready,
+      loadError,
+      sourceImgRef,
+      canUndo,
+      canRedo,
+      captureCurrentMask,
+      pushUndoSnapshot,
+      undo,
+      redo,
+      clear,
+      invert,
+      paintSegment,
+      applyLassoPolygon,
+      applyMaskFromDataUrl,
+      compositeSmartSession,
+      restoreMaskImageData,
+      exportMaskBlob,
+    }),
+    [
+      ready,
+      loadError,
+      canUndo,
+      canRedo,
+      captureCurrentMask,
+      pushUndoSnapshot,
+      undo,
+      redo,
+      clear,
+      invert,
+      paintSegment,
+      applyLassoPolygon,
+      applyMaskFromDataUrl,
+      compositeSmartSession,
+      restoreMaskImageData,
+      exportMaskBlob,
+    ],
+  );
 }

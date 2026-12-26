@@ -24,6 +24,8 @@ const PRESETS: Record<string, Preset> = {
   "flux.2-klein-4b":  { rough:  3, standard:  4, max:  8 },
   "flux.1-dev":       { rough: 15, standard: 20, max: 40 },
   "hunyuanimage-3.0": { rough: 30, standard: 40, max: 60 },
+  "qwen-image-2.1": { rough: 25, standard: 40, max: 60 },
+  "qwen-image-edit-2511": { rough: 25, standard: 40, max: 60 },
   "krea-2-raw": { rough: 20, standard: 36, max: 52 },
   "krea-2-turbo": { rough: 4, standard: 8, max: 12 },
 };

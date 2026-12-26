@@ -21,7 +21,7 @@ import BrushIcon from "@mui/icons-material/Brush";
 import { useChat } from "../../context/ChatContext";
 import { sharedFrostGlassStyle, sharedGlassStyle } from "../../utils/styles";
 import { formatTokenCount } from "../../utils/format";
-import MaskEditorDialog from "../images/MaskEditorDialog";
+import MaskEditorScreen from "../images/MaskEditorScreen";
 
 interface ChatInputProps {
   onConversationListClick?: () => void;
@@ -56,7 +56,6 @@ const ChatInput: React.FC<ChatInputProps> = (props: ChatInputProps) => {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [maskOpen, setMaskOpen] = useState(false);
   const [maskSource, setMaskSource] = useState<string | null>(null);
-  const [maskPaintedBase64, setMaskPaintedBase64] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
@@ -132,7 +131,6 @@ const ChatInput: React.FC<ChatInputProps> = (props: ChatInputProps) => {
       const img = new window.Image();
       img.onload = () => {
         setMaskSource(asset.url);
-        setMaskPaintedBase64(null);
         setMaskOpen(true);
       };
       img.src = asset.url;
@@ -231,7 +229,6 @@ const ChatInput: React.FC<ChatInputProps> = (props: ChatInputProps) => {
                 e.stopPropagation();
                 const maskSrc = a.url;
                 setMaskSource(maskSrc);
-                setMaskPaintedBase64(null);
                 setMaskOpen(true);
               }}
             >
@@ -416,19 +413,23 @@ const ChatInput: React.FC<ChatInputProps> = (props: ChatInputProps) => {
         </Box>
       </Box>
       {/* P4.4 mask editor for attached images */}
-      {maskSource && (
-        <MaskEditorDialog
+      {maskSource && maskOpen && (
+        <MaskEditorScreen
           open={maskOpen}
+          overlay
           sourceUrl={maskSource}
+          sourceDataUrl={maskSource.startsWith("data:") ? maskSource : undefined}
           width={512}
           height={512}
           onExport={(blob, meta) => {
-            const reader = new FileReader();
-            reader.onloadend = () => setMaskPaintedBase64(reader.result as string);
-            reader.readAsDataURL(blob);
-            setMaskOpen(false);
             void meta;
-            onEditImage(maskPaintedBase64 ?? undefined).catch((e) => console.error(e));
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const maskData = typeof reader.result === "string" ? reader.result : undefined;
+              setMaskOpen(false);
+              onEditImage(maskData).catch((e) => console.error(e));
+            };
+            reader.readAsDataURL(blob);
           }}
           onCancel={() => setMaskOpen(false)}
         />

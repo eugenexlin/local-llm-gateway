@@ -1107,6 +1107,42 @@ export function getAggregatedVisionCapabilities(): AggregatedVisionCapabilities 
   };
 }
 
+/**
+ * Resolve the base URL of an online flex-rocm-inference instance that advertises
+ * an active BiRefNet cutout engine (hidden from user-facing model lists).
+ */
+export function findCutoutServerBaseUrl(): { baseUrl: string; model: string } | null {
+  for (const inst of trackedInstances.values()) {
+    if (!inst.online || !inst.latestSnapshot) continue;
+    const cutout = inst.latestSnapshot.vision_tools?.cutout;
+    if (cutout?.available) {
+      return {
+        baseUrl: inst.candidate.baseUrl,
+        model: cutout.model || "BiRefNet",
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the base URL of an online flex-rocm-inference instance that advertises
+ * an active SAM 2.1 interactive segmentation engine (hidden from user-facing model lists).
+ */
+export function findSegmentServerBaseUrl(): { baseUrl: string; model: string } | null {
+  for (const inst of trackedInstances.values()) {
+    if (!inst.online || !inst.latestSnapshot) continue;
+    const segment = inst.latestSnapshot.vision_tools?.segment;
+    if (segment?.available) {
+      return {
+        baseUrl: inst.candidate.baseUrl,
+        model: segment.model || "sam2.1",
+      };
+    }
+  }
+  return null;
+}
+
 export function stopFlexTelemetryPolling(): void {
   pollingActive = false;
   if (pollTimer) {

@@ -26,7 +26,7 @@ import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
 import CreateFab from "../components/images/CreateFab";
 import CreateStudioSheet from "../components/images/CreateStudioSheet";
 import type { RefImageItem } from "../components/images/studioTools";
-import MaskEditorDialog from "../components/images/MaskEditorDialog";
+import MaskEditorScreen from "../components/images/MaskEditorScreen";
 import StudioGuideDialog from "../components/images/StudioGuideDialog";
 import type { ShimmerPlaceholder } from "../components/images/GalleryDateSection";
 
@@ -184,6 +184,7 @@ const ImageStudio: React.FC = () => {
   }, [feed, serverJobs]);
 
   const openMaskEditorFor = useCallback((url: string) => {
+    setDrawerOpen(false);
     setMaskSourceUrl(url);
     const img = new Image();
     img.onload = () => {
@@ -211,6 +212,11 @@ const ImageStudio: React.FC = () => {
     },
     [draft],
   );
+
+  const handleMaskCancel = useCallback(() => {
+    setMaskEditorOpen(false);
+    setDrawerOpen(true);
+  }, []);
 
   const handleUploadRefs = useCallback(
     async (files: FileList) => {
@@ -364,6 +370,38 @@ const ImageStudio: React.FC = () => {
   );
 
   const isViewing = feed.viewerIndex !== null && feed.assets[feed.viewerIndex] != null;
+
+  // Render Reference Mask Editor in-flow inside MainLayout (matching PhotoEditorPage)
+  // so it honors the left sidebar and unmounts the heavy gallery DOM/listeners while painting.
+  if (maskEditorOpen && maskSourceUrl) {
+    return (
+      <>
+        <MaskEditorScreen
+          open={maskEditorOpen}
+          sourceUrl={maskSourceUrl}
+          sourceAssetId={draft.refImages[0]?.assetId}
+          sourceDataUrl={draft.refImages[0]?.dataUrl}
+          width={maskSourceDims.width}
+          height={maskSourceDims.height}
+          initialMaskDataUrl={draft.paintedMaskDataUrl}
+          maskDilatePx={draft.maskDilate}
+          maskFeatherPx={draft.maskFeather}
+          onExport={handleMaskExport}
+          onCancel={handleMaskCancel}
+        />
+        <Portal>
+          <Snackbar
+            open={Boolean(snackbar)}
+            autoHideDuration={6000}
+            onClose={() => setSnackbar(null)}
+            message={snackbar?.message}
+            anchorOrigin={{ horizontal: "center", vertical: "bottom" }}
+            sx={{ zIndex: 2300, pb: `calc(88px + env(safe-area-inset-bottom))` }}
+          />
+        </Portal>
+      </>
+    );
+  }
 
   return (
     <Box sx={{ position: "relative", width: "100%", height: "100dvh", overflow: "hidden" }}>
@@ -530,12 +568,6 @@ const ImageStudio: React.FC = () => {
             draft.setPaintedMaskDataUrl(null);
             setDrawerOpen(true);
           }}
-          onPaintMaskAsset={(asset) => {
-            closeViewer();
-            draft.setRefImages([assetToRef(asset)]);
-            draft.setPaintedMaskDataUrl(null);
-            openMaskEditorFor(asset.url);
-          }}
           onReuseParams={(asset) => {
             draft.applyAssetMetadata(asset);
             closeViewer();
@@ -550,23 +582,6 @@ const ImageStudio: React.FC = () => {
           onDelete={handleViewerDelete}
           onPurge={(a) => feed.setConfirmPurge({ kind: "ids", ids: [a.assetId] })}
           onRestore={(a) => void feed.restoreIds([a.assetId])}
-        />
-      )}
-
-      {maskEditorOpen && maskSourceUrl && (
-        <MaskEditorDialog
-          open={maskEditorOpen}
-          sourceUrl={maskSourceUrl}
-          width={maskSourceDims.width}
-          height={maskSourceDims.height}
-          initialMaskDataUrl={draft.paintedMaskDataUrl}
-          maskDilatePx={draft.maskDilate}
-          maskFeatherPx={draft.maskFeather}
-          onExport={handleMaskExport}
-          onCancel={() => {
-            setMaskEditorOpen(false);
-            setDrawerOpen(true);
-          }}
         />
       )}
 

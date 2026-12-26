@@ -12,7 +12,6 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import AutoFixNormalIcon from "@mui/icons-material/AutoFixNormal";
-import BrushIcon from "@mui/icons-material/Brush";
 import DeleteForeverIcon from "@mui/icons-material/DeleteForever";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -32,7 +31,6 @@ interface PhotoViewerTopBarProps {
   onClose: () => void;
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
-  onPaintMaskAsset: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onDownload: (asset: GalleryAsset) => void;
   onToggleInfo: () => void;
@@ -60,7 +58,6 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   onClose,
   onPhotoToolsAsset,
   onEditAsset,
-  onPaintMaskAsset,
   onReuseParams,
   onDownload,
   onToggleInfo,
@@ -143,15 +140,6 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
               aria-label="Edit image"
             >
               <AutoFixHighIcon />
-            </IconButton>
-          </Tooltip>
-          <Tooltip title="Paint mask (inpaint)">
-            <IconButton
-              onClick={() => onPaintMaskAsset(asset)}
-              sx={{ color: "#fff" }}
-              aria-label="Paint mask"
-            >
-              <BrushIcon />
             </IconButton>
           </Tooltip>
           {hasPrompt && (
@@ -262,19 +250,6 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                   <AutoFixHighIcon fontSize="small" />
                 </ListItemIcon>
                 <ListItemText primary="Edit / Use as reference" />
-              </MenuItem>
-            )}
-            {!isDeleted && (
-              <MenuItem
-                onClick={() => {
-                  setMoreAnchor(null);
-                  onPaintMaskAsset(asset);
-                }}
-              >
-                <ListItemIcon>
-                  <BrushIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText primary="Paint mask (inpaint)" />
               </MenuItem>
             )}
             {!isDeleted && hasPrompt && (
