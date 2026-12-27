@@ -16,6 +16,8 @@ import flexAbliterate from './routes/flexAbliterate';
 import abliterate from './routes/abliterate';
 import conversations from './routes/conversations';
 import media from './routes/media';
+import documents from './routes/documents';
+import memories from './routes/memories';
 import { startStatsHistoryCollector, startRemoteStatsPolling } from './utils/systemMetrics';
 import { startServerHealthChecks, getServerHealth } from './utils/serverHealth';
 import { startFlexTelemetryPolling } from './utils/flexTelemetry';
@@ -24,6 +26,7 @@ import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
 import { purgeExpiredMediaAssets } from './utils/mediaStore';
+import { backfillMissingConversationFts } from './utils/conversationSearch';
 import { ensureDefaultWorkspace } from './utils/abliterateDataset';
 
 interface SessionRequest extends Request {
@@ -114,6 +117,8 @@ app.use('/api/flex', flexAbliterate);
 app.use('/api/abliterate', abliterate);
 app.use('/api/conversations', conversations);
 app.use('/api/media', media);
+app.use('/api/documents', documents);
+app.use('/api/memories', memories);
 app.use('/api/chat', chat);
 app.use('/api/images', images);
 app.use('/v1', (req, res, next) => {
@@ -225,6 +230,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 // Initialize database and start server
 try {
   database.init();
+  try { backfillMissingConversationFts(); } catch { /* non-fatal */ }
   startStatsHistoryCollector();
   startRemoteStatsPolling();
 

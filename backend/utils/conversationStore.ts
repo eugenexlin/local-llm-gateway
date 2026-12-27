@@ -1,6 +1,12 @@
 import * as crypto from "crypto";
 import * as database from "../database";
 import { deleteMediaAssetsForConversation } from "./mediaStore";
+import { deleteDocumentsForConversation } from "./documentStore";
+import { sliceEventsAndContext } from "./conversationTurns";
+import {
+  reindexConversationFts,
+  removeConversationFromFts,
+} from "./conversationSearch";
 
 export type ConversationListFilter = "active" | "archived" | "all";
 
@@ -9,7 +15,9 @@ export type FeedEventType =
   | "thinking"
   | "assistant"
   | "tool_call"
+  | "tool_result"
   | "image_artifact"
+  | "artifact"
   | "metrics"
   | "system";
 
@@ -18,6 +26,7 @@ export interface ConversationMessagePayload {
   content: string;
   thinking?: string;
   timestamp: number;
+  turnId?: string;
   streamStartMs?: number;
   promptTokens?: number;
   promptSeconds?: number;
@@ -29,22 +38,77 @@ export interface ConversationMessagePayload {
     mimeType: string;
     width?: number | null;
     height?: number | null;
+    name?: string;
+  }>;
+  documents?: Array<{
+    id: string;
+    filename: string;
+    mimeType: string;
+    format: string;
+    sizeBytes: number;
+    estimatedTokens: number;
+    downloadUrl: string;
+    metadata?: Record<string, unknown>;
+    previewText?: string;
+  }>;
+  artifacts?: Array<{
+    id: string;
+    filename: string;
+    mimeType: string;
+    format: string;
+    sizeBytes: number;
+    estimatedTokens: number;
+    downloadUrl: string;
+    metadata?: Record<string, unknown>;
+    previewText?: string;
+  }>;
+  referencedChats?: Array<{
+    id: string;
+    title: string;
+    archived?: boolean;
+    updatedAt?: number;
+    summaryText?: string | null;
   }>;
   toolCalls?: Array<Record<string, unknown>>;
 }
+
+export type ContextContentPart =
+  | { type: "text"; text: string }
+  | {
+      type: "image_ref";
+      assetId: string;
+      filename?: string;
+      mimeType?: string;
+      width?: number | null;
+      height?: number | null;
+    }
+  | {
+      type: "document_ref";
+      documentId: string;
+      filename: string;
+      format: string;
+      estimatedTokens?: number;
+    }
+  | {
+      type: "conversation_ref";
+      conversationId: string;
+      title: string;
+    };
 
 export interface ConversationEvent {
   id: string;
   conversationId: string;
   seq: number;
   type: FeedEventType;
+  turnId?: string | null;
   payload: Record<string, unknown>;
   createdAt: number;
 }
 
 export interface ConversationContextMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | ContextContentPart[] | null;
+  turnId?: string;
   tool_calls?: unknown[];
   tool_call_id?: string;
   name?: string;
@@ -57,11 +121,17 @@ export interface ConversationSummary {
   displayTitle: string;
   model: string;
   profileId: string;
+  customInstructions: string | null;
+  summaryText: string | null;
   archived: boolean;
   archivedAt: number | null;
   pinned: boolean;
   turnCount: number;
   estimatedTokens: number;
+  lastPromptTokens: number;
+  lastCompletionTokens: number;
+  compactionCount: number;
+  cachePurgePending: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -84,7 +154,7 @@ function generateConversationId(): string {
   return `${datePart}-${timePart}-${rand}`;
 }
 
-function rowToSummary(row: any): ConversationSummary {
+export function rowToSummary(row: any): ConversationSummary {
   const customTitle = row.custom_title ?? null;
   const title = row.title || "New Chat";
   return {
@@ -94,11 +164,17 @@ function rowToSummary(row: any): ConversationSummary {
     displayTitle: (customTitle && customTitle.trim()) || title,
     model: row.model || "",
     profileId: row.profile_id || "default",
+    customInstructions: row.custom_instructions ?? null,
+    summaryText: row.summary_text ?? null,
     archived: row.archived === 1,
     archivedAt: row.archived_at ?? null,
     pinned: row.pinned === 1,
     turnCount: row.turn_count ?? 0,
     estimatedTokens: row.estimated_tokens ?? 0,
+    lastPromptTokens: row.last_prompt_tokens ?? 0,
+    lastCompletionTokens: row.last_completion_tokens ?? 0,
+    compactionCount: row.compaction_count ?? 0,
+    cachePurgePending: row.cache_purge_pending === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -116,6 +192,7 @@ function rowToEvent(row: any): ConversationEvent {
     conversationId: row.conversation_id,
     seq: row.seq,
     type: row.type as FeedEventType,
+    turnId: row.turn_id ?? (typeof payload.turnId === "string" ? payload.turnId : null),
     payload,
     createdAt: row.created_at,
   };
@@ -128,11 +205,18 @@ function eventsToMessages(
   for (const ev of events) {
     if (ev.type === "user" || ev.type === "assistant" || ev.type === "system") {
       const p = ev.payload as Partial<ConversationMessagePayload>;
+      const turnId =
+        typeof p.turnId === "string"
+          ? p.turnId
+          : typeof ev.turnId === "string"
+            ? ev.turnId
+            : undefined;
       msgs.push({
         role: p.role || (ev.type as "user" | "assistant" | "system"),
         content: typeof p.content === "string" ? p.content : "",
         ...(typeof p.thinking === "string" ? { thinking: p.thinking } : {}),
         timestamp: typeof p.timestamp === "number" ? p.timestamp : ev.createdAt,
+        ...(turnId ? { turnId } : {}),
         ...(typeof p.streamStartMs === "number"
           ? { streamStartMs: p.streamStartMs }
           : {}),
@@ -149,6 +233,11 @@ function eventsToMessages(
           ? { completionSeconds: p.completionSeconds }
           : {}),
         ...(Array.isArray(p.attachments) ? { attachments: p.attachments } : {}),
+        ...(Array.isArray(p.documents) ? { documents: p.documents } : {}),
+        ...(Array.isArray(p.artifacts) ? { artifacts: p.artifacts } : {}),
+        ...(Array.isArray(p.referencedChats)
+          ? { referencedChats: p.referencedChats }
+          : {}),
         ...(Array.isArray(p.toolCalls) ? { toolCalls: p.toolCalls } : {}),
       });
     }
@@ -255,6 +344,7 @@ export function createConversation(
     customTitle?: string | null;
     model?: string;
     profileId?: string;
+    customInstructions?: string | null;
     createdAt?: number;
     updatedAt?: number;
   } = {},
@@ -268,20 +358,33 @@ export function createConversation(
   const customTitle = input.customTitle ?? null;
   const model = input.model || "";
   const profileId = input.profileId || "default";
+  const customInstructions = input.customInstructions?.trim() || null;
   const createdAt = input.createdAt ?? now;
   const updatedAt = input.updatedAt ?? createdAt;
 
   db.prepare(
     `INSERT INTO conversations (
-      id, user_id, title, custom_title, model, profile_id,
+      id, user_id, title, custom_title, model, profile_id, custom_instructions,
       archived, archived_at, pinned, turn_count, estimated_tokens,
+      last_prompt_tokens, last_completion_tokens,
       context_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 0, 0, 0, '[]', ?, ?)`,
-  ).run(id, userId, title, customTitle, model, profileId, createdAt, updatedAt);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, 0, 0, 0, 0, '[]', ?, ?)`,
+  ).run(
+    id,
+    userId,
+    title,
+    customTitle,
+    model,
+    profileId,
+    customInstructions,
+    createdAt,
+    updatedAt,
+  );
 
   const row = db
     .prepare(`SELECT * FROM conversations WHERE id = ? AND user_id = ?`)
     .get(id, userId);
+  reindexConversationFts(id, userId);
   return rowToSummary(row);
 }
 
@@ -365,6 +468,7 @@ export function updateConversation(
     customTitle?: string | null;
     model?: string;
     profileId?: string;
+    customInstructions?: string | null;
     archived?: boolean;
     pinned?: boolean;
   },
@@ -389,6 +493,12 @@ export function updateConversation(
   const model = patch.model !== undefined ? patch.model : existing.model;
   const profileId =
     patch.profileId !== undefined ? patch.profileId : existing.profile_id;
+  const customInstructions =
+    patch.customInstructions !== undefined
+      ? patch.customInstructions === null
+        ? null
+        : patch.customInstructions.trim() || null
+      : existing.custom_instructions;
   const archived =
     patch.archived !== undefined ? (patch.archived ? 1 : 0) : existing.archived;
   const archivedAt =
@@ -408,7 +518,7 @@ export function updateConversation(
 
   db.prepare(
     `UPDATE conversations
-     SET title = ?, custom_title = ?, model = ?, profile_id = ?,
+     SET title = ?, custom_title = ?, model = ?, profile_id = ?, custom_instructions = ?,
          archived = ?, archived_at = ?, pinned = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`,
   ).run(
@@ -416,6 +526,7 @@ export function updateConversation(
     customTitle,
     model,
     profileId,
+    customInstructions,
     archived,
     archivedAt,
     pinned,
@@ -424,6 +535,13 @@ export function updateConversation(
     userId,
   );
 
+  if (
+    patch.title !== undefined ||
+    patch.customTitle !== undefined ||
+    patch.archived !== undefined
+  ) {
+    reindexConversationFts(id, userId);
+  }
   const updated = db
     .prepare(`SELECT * FROM conversations WHERE id = ? AND user_id = ?`)
     .get(id, userId);
@@ -503,6 +621,7 @@ export function syncConversationMessages(
   });
 
   tx();
+  reindexConversationFts(id, userId);
 
   const updated = db
     .prepare(`SELECT * FROM conversations WHERE id = ? AND user_id = ?`)
@@ -515,14 +634,29 @@ export function forkConversation(
   sourceId: string,
   upToIndex: number,
 ): ConversationDetail | null {
+  const db = database.getDb();
+  if (!db) return null;
+
   const source = getConversation(userId, sourceId, { limit: 500 });
   if (!source) return null;
 
-  const msgs = source.messages;
+  const msgEvents = source.events.filter(
+    (ev) => ev.type === "user" || ev.type === "assistant" || ev.type === "system",
+  );
+  if (msgEvents.length === 0) {
+    const emptyFork = createConversation(userId, {
+      title: `Fork of ${source.conversation.displayTitle}`,
+      model: source.conversation.model,
+      profileId: source.conversation.profileId,
+      customInstructions: source.conversation.customInstructions,
+    });
+    return getConversation(userId, emptyFork.id);
+  }
+
   let endIndex = -1;
-  const clampedIdx = Math.min(msgs.length - 1, Math.max(0, upToIndex));
+  const clampedIdx = Math.min(msgEvents.length - 1, Math.max(0, upToIndex));
   for (let i = clampedIdx; i >= 0; i--) {
-    if (msgs[i]?.role === "assistant") {
+    if (msgEvents[i]?.type === "assistant") {
       endIndex = i;
       break;
     }
@@ -531,17 +665,56 @@ export function forkConversation(
     endIndex = clampedIdx;
   }
 
-  const forkedMessages = msgs.slice(0, endIndex + 1);
+  const cutSeq = msgEvents[endIndex].seq;
+  const { keptEvents, keptContext } = sliceEventsAndContext(
+    source.events,
+    source.context,
+    cutSeq,
+  );
+
   const created = createConversation(userId, {
     title: `Fork of ${source.conversation.displayTitle}`,
     model: source.conversation.model,
     profileId: source.conversation.profileId,
+    customInstructions: source.conversation.customInstructions,
   });
 
-  syncConversationMessages(userId, created.id, {
-    messages: forkedMessages,
-    model: source.conversation.model,
+  const keptMessages = eventsToMessages(keptEvents);
+  const turnCount = keptMessages.filter((m) => m.role === "user").length;
+  const estimatedTokens = estimateTokensFromMessages(keptMessages);
+  const now = Date.now();
+
+  const tx = db.transaction(() => {
+    const insertEv = db.prepare(
+      `INSERT INTO conversation_events (id, conversation_id, seq, type, payload_json, created_at, turn_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    keptEvents.forEach((ev, idx) => {
+      insertEv.run(
+        `evt-${crypto.randomUUID()}`,
+        created.id,
+        idx + 1,
+        ev.type,
+        JSON.stringify(ev.payload),
+        ev.createdAt,
+        ev.turnId ?? null,
+      );
+    });
+    db.prepare(
+      `UPDATE conversations
+       SET turn_count = ?, estimated_tokens = ?, context_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+    ).run(
+      turnCount,
+      estimatedTokens,
+      JSON.stringify(keptContext),
+      now,
+      created.id,
+      userId,
+    );
   });
+  tx();
+  reindexConversationFts(created.id, userId);
 
   return getConversation(userId, created.id);
 }
@@ -551,14 +724,23 @@ export function revertConversation(
   id: string,
   targetIndex: number,
 ): ConversationDetail | null {
+  const db = database.getDb();
+  if (!db) return null;
+
   const detail = getConversation(userId, id, { limit: 500 });
   if (!detail) return null;
 
-  const msgs = detail.messages;
-  const clampedIdx = Math.min(msgs.length - 1, Math.max(0, targetIndex));
+  const msgEvents = detail.events.filter(
+    (ev) => ev.type === "user" || ev.type === "assistant" || ev.type === "system",
+  );
+  if (msgEvents.length === 0) {
+    return detail;
+  }
+
+  const clampedIdx = Math.min(msgEvents.length - 1, Math.max(0, targetIndex));
   let endIndex = -1;
   for (let i = clampedIdx; i >= 0; i--) {
-    if (msgs[i]?.role === "user") {
+    if (msgEvents[i]?.type === "user") {
       endIndex = i;
       break;
     }
@@ -567,10 +749,38 @@ export function revertConversation(
     endIndex = clampedIdx;
   }
 
-  const trimmed = msgs.slice(0, endIndex);
-  syncConversationMessages(userId, id, {
-    messages: trimmed,
+  const cutSeq = endIndex > 0 ? msgEvents[endIndex - 1].seq : 0;
+  const { keptEvents, keptContext } = sliceEventsAndContext(
+    detail.events,
+    detail.context,
+    cutSeq,
+  );
+  const keptMessages = eventsToMessages(keptEvents);
+  const turnCount = keptMessages.filter((m) => m.role === "user").length;
+  const estimatedTokens = estimateTokensFromMessages(keptMessages);
+  const now = Date.now();
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM conversation_events WHERE conversation_id = ? AND seq > ?`,
+    ).run(id, cutSeq);
+    db.prepare(
+      `UPDATE conversations
+       SET turn_count = ?, estimated_tokens = ?,
+           last_prompt_tokens = 0, last_completion_tokens = 0,
+           context_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+    ).run(
+      turnCount,
+      estimatedTokens,
+      JSON.stringify(keptContext),
+      now,
+      id,
+      userId,
+    );
   });
+  tx();
+  reindexConversationFts(id, userId);
 
   return getConversation(userId, id);
 }
@@ -590,6 +800,8 @@ export function deleteConversationPermanently(
   }
 
   const deletedMediaCount = deleteMediaAssetsForConversation(id, userId);
+  deleteDocumentsForConversation(id, userId);
+  removeConversationFromFts(id);
   const res = db
     .prepare(`DELETE FROM conversations WHERE id = ? AND user_id = ?`)
     .run(id, userId);

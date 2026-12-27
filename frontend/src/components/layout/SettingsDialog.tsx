@@ -19,12 +19,12 @@ import {
   DialogTitle,
   DialogContentText,
 } from "@mui/material";
-import { DEFAULT_SYSTEM_PROMPT } from "../../utils/constants";
 import { useChat } from "../../context/ChatContext";
 import { useThemeContext } from "../../context/ThemeContext";
 import ApiKeyDropdown from "../ui/ApiKeyDropdown";
 import { halfFadeColor } from "../../utils/styles";
 import DashboardSettings from "./DashboardSettings";
+import MemoryManagerDialog from "../chat/MemoryManagerDialog";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -38,13 +38,20 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
     setSelectedApiKeyId,
     chatSettings,
     setChatSettings,
+    availableProfiles,
     includeReasoningInContext,
     setIncludeReasoningInContext,
+    switchConversation,
   } = useChat();
+
+  const selectedProfile =
+    availableProfiles.find((p) => p.id === chatSettings.profileId) ??
+    availableProfiles[0];
 
   const { mode, toggleTheme } = useThemeContext();
 
   const [activeTab, setActiveTab] = useState(0);
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [showAbortConfirm, setShowAbortConfirm] = useState(false);
   const [abortResult, setAbortResult] = useState<{ success: boolean; count: number } | null>(null);
@@ -195,6 +202,77 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
 
             <Divider sx={{ my: 2 }} />
 
+            {/* Saved durable memories toggle (Phase 5) */}
+            <Box sx={{ mb: 3 }}>
+              <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={chatSettings.includeMemories !== false}
+                      onChange={(e) =>
+                        setChatSettings({
+                          ...chatSettings,
+                          includeMemories: e.target.checked,
+                        })
+                      }
+                      size="small"
+                    />
+                  }
+                  label="Include saved memories in new chats"
+                  sx={{ mb: 0.5 }}
+                />
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setMemoryDialogOpen(true)}
+                  sx={{ textTransform: "none", flexShrink: 0 }}
+                >
+                  Manage Memories
+                </Button>
+              </Box>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ ml: 3.5 }}
+              >
+                Snapshot your explicitly saved preferences and notes once when a
+                new conversation starts (preserves KV prefix caching).
+              </Typography>
+            </Box>
+
+            <Divider sx={{ my: 2 }} />
+
+            {/* Scrolling memory toggle (Phase 4) */}
+            <Box sx={{ mb: 3 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={chatSettings.includeRecentMemory ?? false}
+                    onChange={(e) =>
+                      setChatSettings({
+                        ...chatSettings,
+                        includeRecentMemory: e.target.checked,
+                      })
+                    }
+                    size="small"
+                  />
+                }
+                label="Scrolling memory (recent chat digests)"
+                sx={{ mb: 1 }}
+              />
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ ml: 3.5 }}
+              >
+                Snapshot up to 5 recent conversation digests when starting a new
+                chat (pinned once at start to preserve KV prefix caching). Past
+                chats remain searchable on demand either way.
+              </Typography>
+            </Box>
+
+            <Divider sx={{ my: 2 }} />
+
             {/* Thinking blocks toggles */}
             <Box sx={{ mb: 3 }}>
               <FormControlLabel
@@ -320,6 +398,62 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
 
             <Divider sx={{ my: 2 }} />
 
+            <Box sx={{ mb: 3 }}>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: halfFadeColor,
+                  fontWeight: 600,
+                  textTransform: "uppercase",
+                  letterSpacing: 0.05,
+                  display: "block",
+                  mb: 0.5,
+                }}
+              >
+                Assistant Profile
+              </Typography>
+              <FormControl fullWidth size="small">
+                <Select
+                  value={chatSettings.profileId || "default"}
+                  onChange={(e) =>
+                    setChatSettings({
+                      ...chatSettings,
+                      profileId: e.target.value,
+                    })
+                  }
+                  sx={{ fontSize: "0.8125rem" }}
+                >
+                  {(availableProfiles.length > 0
+                    ? availableProfiles
+                    : [
+                        {
+                          id: "default",
+                          name: "General Assistant",
+                          description:
+                            "Balanced everyday assistant for questions, writing, and structured answers.",
+                          systemPrompt: "",
+                        },
+                      ]
+                  ).map((profile) => (
+                    <MenuItem key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              {selectedProfile?.description && (
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ mt: 0.5 }}
+                >
+                  {selectedProfile.description}
+                </Typography>
+              )}
+            </Box>
+
+            <Divider sx={{ my: 2 }} />
+
             <Box sx={{ mb: 2 }}>
               <Typography
                 variant="caption"
@@ -332,20 +466,20 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
                   mb: 0.5,
                 }}
               >
-                System Prompt
+                Custom Instructions (Optional)
               </Typography>
               <TextField
                 fullWidth
                 multiline
                 rows={4}
-                value={chatSettings.systemPrompt}
+                value={chatSettings.customInstructions}
                 onChange={(e) =>
                   setChatSettings({
                     ...chatSettings,
-                    systemPrompt: e.target.value,
+                    customInstructions: e.target.value,
                   })
                 }
-                placeholder={DEFAULT_SYSTEM_PROMPT}
+                placeholder="Optional preferences appended to the selected profile for new conversations..."
                 sx={{
                   mt: 0.5,
                   fontSize: "0.8125rem",
@@ -357,8 +491,8 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
                 color="text.secondary"
                 sx={{ mt: 0.5, ml: 0 }}
               >
-                The system prompt is sent with every request. It controls how
-                the model behaves.
+                Pinned when a conversation starts so upstream KV prefix caching
+                stays warm across turns.
               </Typography>
             </Box>
           </Box>
@@ -435,6 +569,14 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
           </Button>
         </DialogActions>
       </Dialog>
+      <MemoryManagerDialog
+        open={memoryDialogOpen}
+        onClose={() => setMemoryDialogOpen(false)}
+        onJumpToConversation={(convId) => {
+          switchConversation(convId);
+          onClose();
+        }}
+      />
     </Dialog>
   );
 };

@@ -1,6 +1,7 @@
-import React, { useState, useRef, useMemo } from "react";
+import React, { useState, useRef, useMemo, useEffect } from "react";
 import {
   Box,
+  Chip,
   Typography,
   IconButton,
   Menu,
@@ -27,9 +28,31 @@ import UnarchiveIcon from "@mui/icons-material/Unarchive";
 import PushPinIcon from "@mui/icons-material/PushPin";
 import SearchIcon from "@mui/icons-material/Search";
 import CloseIcon from "@mui/icons-material/Close";
+import BookmarkBorderIcon from "@mui/icons-material/BookmarkBorder";
 import ChatDots from "./ChatDots";
+import MemoryManagerDialog from "./MemoryManagerDialog";
 import { useChat, Conversation } from "../../context/ChatContext";
+import { searchServerConversations } from "../../api/chatTurns";
+import type { ConversationSearchHit } from "../../types/chat";
 import { sidebarItemBase, sidebarIconContainer } from "../../utils/styles";
+
+function renderHighlightedSnippet(raw: string): React.ReactNode {
+  const parts = raw.split(/(\[\[.*?\]\])/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("[[") && part.endsWith("]]")) {
+      return (
+        <Box
+          key={idx}
+          component="strong"
+          sx={{ color: "primary.main", fontWeight: 700 }}
+        >
+          {part.slice(2, -2)}
+        </Box>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 interface ConversationSidebarProps {
   onSuggestClose: () => void;
@@ -56,12 +79,18 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
 
   const [viewMode, setViewMode] = useState<"active" | "archived">("active");
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchScopeAll, setSearchScopeAll] = useState(true);
+  const [ftsHits, setFtsHits] = useState<Record<string, ConversationSearchHit> | null>(
+    null,
+  );
+  const [ftsOrder, setFtsOrder] = useState<string[] | null>(null);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [menuConvId, setMenuConvId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [confirmDeleteConv, setConfirmDeleteConv] =
     useState<Conversation | null>(null);
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
   const editInputRef = useRef<HTMLInputElement>(null);
 
   const allConversations = useMemo(
@@ -78,15 +107,81 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
     [allConversations],
   );
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setFtsHits(null);
+      setFtsOrder(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      searchServerConversations(trimmed, {
+        filter: searchScopeAll ? "all" : viewMode,
+        limit: 30,
+      })
+        .then((results) => {
+          if (cancelled) return;
+          const map: Record<string, ConversationSearchHit> = {};
+          const order: string[] = [];
+          for (const hit of results) {
+            map[hit.conversation.id] = hit;
+            order.push(hit.conversation.id);
+          }
+          setFtsHits(map);
+          setFtsOrder(order);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFtsHits(null);
+            setFtsOrder(null);
+          }
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, searchScopeAll, viewMode]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    if (q && ftsOrder !== null && ftsHits !== null) {
+      const out: Conversation[] = [];
+      for (const id of ftsOrder) {
+        const local = conversations[id];
+        if (local) {
+          out.push(local);
+        } else {
+          const hit = ftsHits[id];
+          if (hit) {
+            out.push({
+              id: hit.conversation.id,
+              title: hit.conversation.displayTitle || hit.conversation.title,
+              customTitle: hit.conversation.customTitle,
+              model: hit.conversation.model,
+              archived: hit.conversation.archived,
+              archivedAt: hit.conversation.archivedAt,
+              pinned: hit.conversation.pinned,
+              turnCount: hit.conversation.turnCount,
+              summaryText: hit.conversation.summaryText,
+              messages: [],
+              createdAt: hit.conversation.createdAt,
+              updatedAt: hit.conversation.updatedAt,
+            });
+          }
+        }
+      }
+      return out;
+    }
     return allConversations
       .filter((c) => (viewMode === "archived" ? Boolean(c.archived) : !c.archived))
       .filter((c) => {
         if (!q) return true;
         return (
           c.title.toLowerCase().includes(q) ||
-          (c.customTitle || "").toLowerCase().includes(q)
+          (c.customTitle || "").toLowerCase().includes(q) ||
+          (c.summaryText || "").toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -94,7 +189,7 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
         if (pinDiff !== 0) return pinDiff;
         return b.updatedAt - a.updatedAt;
       });
-  }, [allConversations, viewMode, searchQuery]);
+  }, [allConversations, conversations, viewMode, searchQuery, ftsOrder, ftsHits]);
 
   const handleNewChat = () => {
     setViewMode("active");
@@ -230,6 +325,39 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
         </Typography>
       </Box>
 
+      {/* Saved Memories Manager Button */}
+      <Box
+        onClick={(e) => {
+          e.stopPropagation();
+          setMemoryDialogOpen(true);
+        }}
+        sx={{
+          ...sidebarItemBase,
+          paddingLeft: 3,
+          "&:hover": { backgroundColor: ui.hoverBg },
+          flexShrink: 0,
+        }}
+      >
+        <Box
+          sx={{
+            ...sidebarIconContainer,
+            color: ui.textSecondary,
+          }}
+        >
+          <BookmarkBorderIcon fontSize="small" />
+        </Box>
+        <Typography
+          sx={{
+            fontSize: "0.875rem",
+            color: ui.textPrimary,
+            fontWeight: 400,
+            whiteSpace: "nowrap",
+          }}
+        >
+          Memories
+        </Typography>
+      </Box>
+
       {/* Active / Archived Filter & Search */}
       <Box
         sx={{ px: 1.5, pt: 0.5, pb: 1, flexShrink: 0, display: "flex", flexDirection: "column", gap: 0.75 }}
@@ -252,35 +380,54 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
           </ToggleButton>
         </ToggleButtonGroup>
 
-        {(activeCount > 3 || archivedCount > 0) && (
-          <TextField
-            size="small"
-            placeholder={viewMode === "archived" ? "Search archive..." : "Filter chats..."}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            fullWidth
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchIcon sx={{ fontSize: 16, color: "text.disabled" }} />
-                </InputAdornment>
-              ),
-              endAdornment: searchQuery ? (
-                <InputAdornment position="end">
-                  <IconButton
-                    size="small"
-                    onClick={() => setSearchQuery("")}
-                    sx={{ p: 0.25 }}
-                  >
-                    <CloseIcon sx={{ fontSize: 14 }} />
-                  </IconButton>
-                </InputAdornment>
-              ) : null,
-            }}
-            sx={{
-              "& .MuiInputBase-root": { fontSize: "0.78rem", height: 30 },
-            }}
-          />
+        {(activeCount > 0 || archivedCount > 0) && (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
+            <TextField
+              size="small"
+              placeholder={
+                searchScopeAll
+                  ? "Search all chats & messages..."
+                  : viewMode === "archived"
+                    ? "Search archive..."
+                    : "Search active chats..."
+              }
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              fullWidth
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon sx={{ fontSize: 16, color: "text.disabled" }} />
+                  </InputAdornment>
+                ),
+                endAdornment: searchQuery ? (
+                  <InputAdornment position="end">
+                    <IconButton
+                      size="small"
+                      onClick={() => setSearchQuery("")}
+                      sx={{ p: 0.25 }}
+                    >
+                      <CloseIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                  </InputAdornment>
+                ) : null,
+              }}
+              sx={{
+                "& .MuiInputBase-root": { fontSize: "0.78rem", height: 30 },
+              }}
+            />
+            {searchQuery.trim().length > 0 && archivedCount > 0 && (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                <Chip
+                  label={searchScopeAll ? "Searching: Active + Archived" : `Searching: ${viewMode} only`}
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setSearchScopeAll((v) => !v)}
+                  sx={{ height: 20, fontSize: "0.65rem", cursor: "pointer" }}
+                />
+              </Box>
+            )}
+          </Box>
         )}
       </Box>
 
@@ -417,23 +564,59 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
                     <Box
                       sx={{
                         display: "flex",
+                        alignItems: "center",
+                        gap: 0.5,
                         color: ui.textSecondary,
-                        height: "16px",
+                        minHeight: "16px",
                       }}
                     >
                       {streamingConversationId === conv.id ? (
                         <ChatDots size="6px" />
                       ) : (
-                        <Typography
-                          variant="caption"
-                          sx={{
-                            fontSize: "0.6875rem",
-                          }}
-                        >
-                          {formatTimeAgo(conv.updatedAt)}
-                        </Typography>
+                        <>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              fontSize: "0.6875rem",
+                            }}
+                          >
+                            {formatTimeAgo(conv.updatedAt)}
+                          </Typography>
+                          {searchQuery.trim() && conv.archived && (
+                            <Chip
+                              label="Archived"
+                              size="small"
+                              sx={{ height: 15, fontSize: "0.6rem" }}
+                            />
+                          )}
+                          {searchQuery.trim() && ftsHits?.[conv.id] && (
+                            <Typography
+                              variant="caption"
+                              sx={{ fontSize: "0.65rem", opacity: 0.75 }}
+                            >
+                              · {ftsHits[conv.id].matchCount} hit
+                              {ftsHits[conv.id].matchCount === 1 ? "" : "s"}
+                            </Typography>
+                          )}
+                        </>
                       )}
                     </Box>
+                    {searchQuery.trim() && ftsHits?.[conv.id]?.snippet && (
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          display: "block",
+                          fontSize: "0.68rem",
+                          color: ui.textSecondary,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          mt: 0.2,
+                        }}
+                      >
+                        {renderHighlightedSnippet(ftsHits[conv.id].snippet)}
+                      </Typography>
+                    )}
                   </Box>
                   <IconButton
                     className="conv-menu-btn"
@@ -545,6 +728,15 @@ const ConversationList: React.FC<ConversationSidebarProps> = (
           </Button>
         </DialogActions>
       </Dialog>
+      <MemoryManagerDialog
+        open={memoryDialogOpen}
+        onClose={() => setMemoryDialogOpen(false)}
+        onJumpToConversation={(convId) => {
+          props.onConversationSelect?.(convId);
+          switchConversation(convId);
+          props.onSuggestClose();
+        }}
+      />
     </Box>
   );
 };

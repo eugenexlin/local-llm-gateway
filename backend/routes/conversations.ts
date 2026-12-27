@@ -13,6 +13,14 @@ import {
   updateConversation,
 } from "../utils/conversationStore";
 import {
+  getConversationExcerpt,
+  searchConversationsFts,
+} from "../utils/conversationSearch";
+import {
+  compactConversationContext,
+  resetConversationContext,
+} from "../utils/contextCompactor";
+import {
   findFlexInstanceForModel,
   purgeFlexCache,
 } from "../utils/flexTelemetry";
@@ -56,7 +64,8 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
 router.post("/", requireAuth, (req: SessionRequest, res: Response) => {
   try {
     const userId = req.user.id;
-    const { title, customTitle, model, profileId } = req.body || {};
+    const { title, customTitle, model, profileId, customInstructions } =
+      req.body || {};
     const created = createConversation(userId, {
       title: typeof title === "string" ? title : undefined,
       customTitle:
@@ -65,6 +74,10 @@ router.post("/", requireAuth, (req: SessionRequest, res: Response) => {
           : undefined,
       model: typeof model === "string" ? model : undefined,
       profileId: typeof profileId === "string" ? profileId : undefined,
+      customInstructions:
+        typeof customInstructions === "string" || customInstructions === null
+          ? customInstructions
+          : undefined,
     });
     return res.status(201).json(created);
   } catch (error) {
@@ -84,6 +97,57 @@ router.post("/import", requireAuth, (req: SessionRequest, res: Response) => {
   } catch (error) {
     console.error("Error importing legacy conversations:", error);
     return res.status(500).json({ error: "Failed to import conversations" });
+  }
+});
+
+// Full-text archive & active conversation search (SQLite FTS5)
+router.get("/search", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const userId = req.user.id;
+    const q = (getQueryString(req.query.q) || "").trim();
+    const rawFilter = getQueryString(req.query.filter);
+    const filter: ConversationListFilter =
+      rawFilter === "active" || rawFilter === "archived" ? rawFilter : "all";
+    const excludeId = getQueryString(req.query.excludeId);
+    const limitRaw = getQueryString(req.query.limit);
+    const limit = limitRaw ? parseInt(limitRaw, 10) : undefined;
+
+    const results = q
+      ? searchConversationsFts(userId, {
+          q,
+          filter,
+          excludeConversationId: excludeId,
+          limit: limit && !isNaN(limit) ? limit : undefined,
+        })
+      : [];
+
+    return res.json({ query: q, results });
+  } catch (error) {
+    console.error("Error searching conversations:", error);
+    return res.status(500).json({ error: "Failed to search conversations" });
+  }
+});
+
+router.get("/:id/excerpt", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const userId = req.user.id;
+    const id = getParamString(req.params.id);
+    const aroundSeqRaw = getQueryString(req.query.aroundSeq);
+    const maxCharsRaw = getQueryString(req.query.maxChars);
+
+    const excerpt = getConversationExcerpt(userId, id, {
+      aroundSeq: aroundSeqRaw ? parseInt(aroundSeqRaw, 10) : undefined,
+      maxChars: maxCharsRaw ? parseInt(maxCharsRaw, 10) : undefined,
+    });
+    if (!excerpt) {
+      return res.status(404).json({ error: "Conversation not found" });
+    }
+    return res.json(excerpt);
+  } catch (error) {
+    console.error("Error reading conversation excerpt:", error);
+    return res.status(500).json({ error: "Failed to load conversation excerpt" });
   }
 });
 
@@ -114,8 +178,15 @@ router.patch("/:id", requireAuth, (req: SessionRequest, res: Response) => {
   try {
     const userId = req.user.id;
     const id = getParamString(req.params.id);
-    const { title, customTitle, model, profileId, archived, pinned } =
-      req.body || {};
+    const {
+      title,
+      customTitle,
+      model,
+      profileId,
+      customInstructions,
+      archived,
+      pinned,
+    } = req.body || {};
 
     const updated = updateConversation(userId, id, {
       title: typeof title === "string" ? title : undefined,
@@ -125,6 +196,10 @@ router.patch("/:id", requireAuth, (req: SessionRequest, res: Response) => {
           : undefined,
       model: typeof model === "string" ? model : undefined,
       profileId: typeof profileId === "string" ? profileId : undefined,
+      customInstructions:
+        typeof customInstructions === "string" || customInstructions === null
+          ? customInstructions
+          : undefined,
       archived: typeof archived === "boolean" ? archived : undefined,
       pinned: typeof pinned === "boolean" ? pinned : undefined,
     });
@@ -214,6 +289,81 @@ router.post(
     } catch (error) {
       console.error("Error reverting conversation:", error);
       return res.status(500).json({ error: "Failed to revert conversation" });
+    }
+  },
+);
+
+router.post(
+  "/:id/compact",
+  requireAuth,
+  async (req: SessionRequest, res: Response) => {
+    try {
+      const userId = req.user.id;
+      const id = getParamString(req.params.id);
+      const keepRecentTurns =
+        typeof req.body?.keepRecentTurns === "number"
+          ? req.body.keepRecentTurns
+          : undefined;
+      const keyId =
+        typeof req.body?.keyId === "string" ? req.body.keyId.trim() : undefined;
+
+      const result = compactConversationContext(userId, id, {
+        keepRecentTurns,
+        reason: "manual",
+      });
+      if (!result) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+
+      if (result.compacted && result.conversation.model && keyId) {
+        const flexInst = findFlexInstanceForModel(result.conversation.model);
+        if (flexInst) {
+          purgeFlexCache(flexInst.id, {
+            all: false,
+            sessionId: `${keyId}:${id}`,
+          }).catch(() => {});
+        }
+      }
+
+      const detail = getConversation(userId, id, { limit: 500 });
+      return res.json({ ...result, detail });
+    } catch (error) {
+      console.error("Error compacting conversation:", error);
+      return res.status(500).json({ error: "Failed to compact conversation" });
+    }
+  },
+);
+
+router.post(
+  "/:id/reset-context",
+  requireAuth,
+  async (req: SessionRequest, res: Response) => {
+    try {
+      const userId = req.user.id;
+      const id = getParamString(req.params.id);
+      const keyId =
+        typeof req.body?.keyId === "string" ? req.body.keyId.trim() : undefined;
+
+      const result = resetConversationContext(userId, id);
+      if (!result) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+
+      if (result.conversation.model && keyId) {
+        const flexInst = findFlexInstanceForModel(result.conversation.model);
+        if (flexInst) {
+          purgeFlexCache(flexInst.id, {
+            all: false,
+            sessionId: `${keyId}:${id}`,
+          }).catch(() => {});
+        }
+      }
+
+      const detail = getConversation(userId, id, { limit: 500 });
+      return res.json({ ...result, detail });
+    } catch (error) {
+      console.error("Error resetting conversation context:", error);
+      return res.status(500).json({ error: "Failed to reset context" });
     }
   },
 );

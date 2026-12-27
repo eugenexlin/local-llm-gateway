@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from "react";
 import {
   Box,
+  Chip,
   Typography,
   IconButton,
   Tooltip,
@@ -10,17 +11,23 @@ import {
 } from "@mui/material";
 import MenuBookIcon from "@mui/icons-material/MenuBook";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
+import HistoryIcon from "@mui/icons-material/History";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import { ChatMessageItem, useChat } from "../../context/ChatContext";
 import ChatDots from "./ChatDots";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import DownloadIcon from "@mui/icons-material/Download";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import CallSplitIcon from "@mui/icons-material/CallSplit";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import RevertWarningDialog from "./RevertWarningDialog";
 import ImageAttachmentCard from "./ImageAttachmentCard";
+import DocumentArtifactCard from "./DocumentArtifactCard";
+import ToolCallCard from "./ToolCallCard";
+import { exportContentAsFile } from "../../api/chatTurns";
 
 interface ChatMessageProps {
   message: ChatMessageItem;
@@ -39,9 +46,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const isStreamingResponse = !isUser && isStreaming;
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const thinkingRef = useRef<HTMLDivElement>(null);
-  const { chatSettings, forkConversation } = useChat();
+  const { chatSettings, forkConversation, switchConversation } = useChat();
 
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [exportAnchorEl, setExportAnchorEl] = useState<HTMLElement | null>(null);
   const [showRevertDialog, setShowRevertDialog] = useState(false);
   const [showTokenView, setShowTokenView] = useState<"prompt" | "completion">(
     "completion",
@@ -110,6 +118,23 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     forkConversation(index);
   };
 
+  const handleExportMessage = async (
+    format: "docx" | "pdf" | "xlsx" | "md" | "txt",
+  ) => {
+    setExportAnchorEl(null);
+    handleCloseMenu();
+    if (!message.content.trim()) return;
+    try {
+      await exportContentAsFile({
+        content: message.content,
+        format,
+        filename: `response-${index + 1}`,
+      });
+    } catch (err) {
+      console.error("Failed to export message:", err);
+    }
+  };
+
   const handleRevertDialogClose = () => {
     setShowRevertDialog(false);
   };
@@ -152,7 +177,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     return (
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw]}
+        rehypePlugins={[rehypeRaw, rehypeSanitize]}
         components={{
           pre: ({ children }) => (
             <Box
@@ -317,7 +342,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
       >
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeRaw]}
+          rehypePlugins={[rehypeRaw, rehypeSanitize]}
           components={{
             p: ({ children }) => (
               <Typography
@@ -426,6 +451,23 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           </IconButton>
         </Tooltip>
       )}
+      {!isUser && message.content.trim().length > 0 && (
+        <Tooltip title="Export as file">
+          <IconButton
+            size="small"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExportAnchorEl(e.currentTarget);
+            }}
+            sx={{
+              color: subMenuBarColor,
+              "&:hover": { bgcolor: "rgba(0,0,0,0.04)" },
+            }}
+          >
+            <DownloadIcon fontSize="inherit" />
+          </IconButton>
+        </Tooltip>
+      )}
       {isUser && (
         <Tooltip title="Revert">
           <IconButton
@@ -447,6 +489,36 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     hour: "2-digit",
     minute: "2-digit",
   });
+
+  if (message.role === "system") {
+    return (
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "center",
+          my: 1.5,
+          px: 2,
+        }}
+      >
+        <Box
+          sx={{
+            px: 2,
+            py: 0.75,
+            borderRadius: 2,
+            border: "1px dashed",
+            borderColor: "divider",
+            bgcolor: "action.hover",
+            maxWidth: "85%",
+            textAlign: "center",
+          }}
+        >
+          <Typography variant="caption" color="text.secondary">
+            {message.content}
+          </Typography>
+        </Box>
+      </Box>
+    );
+  }
 
   return (
     <Box
@@ -535,7 +607,40 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               : {}),
           }}
         >
+          {!isUser && message.toolCalls && message.toolCalls.length > 0 && (
+            <ToolCallCard toolCalls={message.toolCalls} />
+          )}
+
           {renderContent(message.content)}
+
+          {isUser && message.documents && message.documents.length > 0 && (
+            <DocumentArtifactCard documents={message.documents} variant="upload" />
+          )}
+
+          {isUser && message.referencedChats && message.referencedChats.length > 0 && (
+            <Box sx={{ display: "flex", gap: 0.75, flexWrap: "wrap", mt: 0.75 }}>
+              {message.referencedChats.map((ref) => (
+                <Chip
+                  key={ref.id}
+                  icon={<HistoryIcon sx={{ fontSize: 14, color: "inherit !important" }} />}
+                  label={`Past chat: ${ref.title}`}
+                  size="small"
+                  onClick={() => switchConversation(ref.id)}
+                  sx={{
+                    height: 22,
+                    fontSize: "0.7rem",
+                    bgcolor: "rgba(255,255,255,0.16)",
+                    color: "inherit",
+                    cursor: "pointer",
+                  }}
+                />
+              ))}
+            </Box>
+          )}
+
+          {!isUser && message.artifacts && message.artifacts.length > 0 && (
+            <DocumentArtifactCard documents={message.artifacts} variant="artifact" />
+          )}
 
           {message.attachments && message.attachments.length > 0 && (
             <ImageAttachmentCard attachments={message.attachments} variant={isUser ? "inline" : "artifact"} />
@@ -726,12 +831,45 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             Fork
           </MenuItem>
         )}
+        {!isUser && message.content.trim().length > 0 && (
+          <MenuItem
+            onClick={(e) => {
+              setExportAnchorEl(e.currentTarget);
+            }}
+          >
+            <DownloadIcon fontSize="small" sx={{ mr: 1 }} />
+            Export as...
+          </MenuItem>
+        )}
         {isUser && (
           <MenuItem onClick={handleRevertClick}>
             <RestartAltIcon fontSize="small" sx={{ mr: 1 }} />
             Revert
           </MenuItem>
         )}
+      </Menu>
+
+      <Menu
+        anchorEl={exportAnchorEl}
+        open={Boolean(exportAnchorEl)}
+        onClose={() => setExportAnchorEl(null)}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <MenuItem onClick={() => void handleExportMessage("docx")}>
+          Word (.docx)
+        </MenuItem>
+        <MenuItem onClick={() => void handleExportMessage("pdf")}>
+          PDF (.pdf)
+        </MenuItem>
+        <MenuItem onClick={() => void handleExportMessage("xlsx")}>
+          Excel (.xlsx)
+        </MenuItem>
+        <MenuItem onClick={() => void handleExportMessage("md")}>
+          Markdown (.md)
+        </MenuItem>
+        <MenuItem onClick={() => void handleExportMessage("txt")}>
+          Plain Text (.txt)
+        </MenuItem>
       </Menu>
 
       <RevertWarningDialog

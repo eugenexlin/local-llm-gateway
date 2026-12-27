@@ -264,6 +264,38 @@ function createSchema(): void {
 
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_user_listing ON conversations(user_id, archived, pinned DESC, updated_at DESC)`);
   db!.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conv_events_conv_seq ON conversation_events(conversation_id, seq)`);
+
+  // Migration: add harness turn/token columns on conversations and turn_id on conversation_events
+  try {
+    const convCols = db!.prepare("PRAGMA table_info('conversations')").all() as Array<{ name: string }>;
+    if (!convCols.some((c) => c.name === "custom_instructions")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN custom_instructions TEXT DEFAULT NULL");
+    }
+    if (!convCols.some((c) => c.name === "last_prompt_tokens")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN last_prompt_tokens INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!convCols.some((c) => c.name === "last_completion_tokens")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN last_completion_tokens INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!convCols.some((c) => c.name === "summary_text")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN summary_text TEXT DEFAULT NULL");
+    }
+    if (!convCols.some((c) => c.name === "cache_purge_pending")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN cache_purge_pending INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!convCols.some((c) => c.name === "compaction_count")) {
+      db!.exec("ALTER TABLE conversations ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 0");
+    }
+  } catch {}
+
+  try {
+    const eventCols = db!.prepare("PRAGMA table_info('conversation_events')").all() as Array<{ name: string }>;
+    if (!eventCols.some((c) => c.name === "turn_id")) {
+      db!.exec("ALTER TABLE conversation_events ADD COLUMN turn_id TEXT DEFAULT NULL");
+    }
+  } catch {}
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_conv_events_turn_id ON conversation_events(conversation_id, turn_id)`);
+
   // Migration: add deleted_at column for soft-delete (guarded so re-runs are safe)
   try {
     const cols = db!.prepare("PRAGMA table_info('media_assets')").all() as Array<{ name: string }>;
@@ -275,6 +307,58 @@ function createSchema(): void {
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_user_created ON media_assets(user_id, created_at DESC)`);
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_conversation ON media_assets(conversation_id)`);
   db!.exec(`CREATE INDEX IF NOT EXISTS idx_media_deleted ON media_assets(user_id, deleted_at)`);
+
+  // Document uploads & generated deliverable artifacts (kept separate from Image Studio media_assets)
+  db!.exec(`
+    CREATE TABLE IF NOT EXISTS document_artifacts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      conversation_id TEXT DEFAULT NULL,
+      turn_id TEXT DEFAULT NULL,
+      direction TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      format TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      file_path TEXT NOT NULL,
+      extracted_text TEXT DEFAULT NULL,
+      estimated_tokens INTEGER NOT NULL DEFAULT 0,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+    )
+  `);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_doc_artifacts_user_created ON document_artifacts(user_id, created_at DESC)`);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_doc_artifacts_conversation ON document_artifacts(conversation_id)`);
+
+  // Full-text search index across conversation titles, digests, and feed messages
+  db!.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS conversation_fts USING fts5(
+      conversation_id UNINDEXED,
+      user_id UNINDEXED,
+      seq UNINDEXED,
+      kind UNINDEXED,
+      title,
+      content,
+      tokenize='porter unicode61'
+    )
+  `);
+
+  // User-curated durable memories (survive conversation archiving/deletion via ON DELETE SET NULL)
+  db!.exec(`
+    CREATE TABLE IF NOT EXISTS user_memories (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'fact',
+      content TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      source_conversation_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (source_conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+    )
+  `);
+  db!.exec(`CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories(user_id, pinned DESC, updated_at DESC)`);
 }
 
 export function createApiKey({ id, name, key_hash, key_prefix, description, user_id }: {
@@ -1017,6 +1101,9 @@ export function getTimestampTemplate(
 }
 
 export function clearDatabase(): void {
+  db!.prepare('DELETE FROM user_memories').run();
+  db!.prepare('DELETE FROM conversation_fts').run();
+  db!.prepare('DELETE FROM document_artifacts').run();
   db!.prepare('DELETE FROM media_assets').run();
   db!.prepare('DELETE FROM conversation_events').run();
   db!.prepare('DELETE FROM conversations').run();

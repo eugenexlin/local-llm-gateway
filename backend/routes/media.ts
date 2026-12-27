@@ -1,15 +1,34 @@
 import express, { Response } from "express";
 import fs from "fs";
+import * as database from "../database";
 import { requireAuth, SessionRequest } from "../middleware/auth";
 import {
   deleteMediaAssetForUser,
   getMediaAssetForUser,
   listMediaAssetsForUser,
   MediaAssetKind,
+  saveMediaAsset,
 } from "../utils/mediaStore";
 import { ensureThumbnail } from "../utils/thumbnailer";
+import {
+  detectImageDimensions,
+  detectImageMimeFromBuffer,
+  parseBase64ImageInput,
+} from "../utils/visionHydrator";
 
 const router = express.Router();
+
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const ALLOWED_UPLOAD_KINDS = new Set<MediaAssetKind>(["upload", "mask"]);
+const MAX_UPLOAD_BYTES =
+  Math.max(1, parseInt(process.env.MAX_IMAGE_UPLOAD_MB || "25", 10) || 25) *
+  1024 *
+  1024;
 
 const getQueryString = (value: unknown): string | undefined => {
   if (typeof value === "string") return value;
@@ -53,6 +72,89 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
   } catch (error) {
     console.error("Error listing media assets:", error);
     return res.status(500).json({ error: "Failed to list media assets" });
+  }
+});
+
+router.post("/", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user.id;
+    const {
+      data,
+      mimeType: rawMimeType,
+      kind: rawKind,
+      conversationId,
+      filename,
+    } = req.body || {};
+
+    if (typeof data !== "string" || !data.trim()) {
+      return res.status(400).json({ error: "Image 'data' (base64 or data URL) is required" });
+    }
+
+    const parsed = parseBase64ImageInput(data, typeof rawMimeType === "string" ? rawMimeType : undefined);
+    if (!parsed || parsed.buffer.length === 0) {
+      return res.status(400).json({ error: "Invalid base64 image payload" });
+    }
+
+    if (parsed.buffer.length > MAX_UPLOAD_BYTES) {
+      return res.status(413).json({
+        error: `Image exceeds maximum allowed size of ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`,
+      });
+    }
+
+    const detectedMime = detectImageMimeFromBuffer(parsed.buffer) || parsed.mimeType;
+    const normalizedMime = detectedMime === "image/jpg" ? "image/jpeg" : detectedMime;
+    if (!normalizedMime || !ALLOWED_UPLOAD_MIMES.has(normalizedMime)) {
+      return res.status(415).json({
+        error: `Unsupported image MIME type "${normalizedMime || "unknown"}". Allowed: PNG, JPEG, WebP, GIF.`,
+      });
+    }
+
+    const kind: MediaAssetKind =
+      typeof rawKind === "string" && ALLOWED_UPLOAD_KINDS.has(rawKind as MediaAssetKind)
+        ? (rawKind as MediaAssetKind)
+        : "upload";
+
+    let validatedConversationId: string | null = null;
+    if (typeof conversationId === "string" && conversationId.trim()) {
+      const db = database.getDb();
+      const owned = db
+        ?.prepare(`SELECT id FROM conversations WHERE id = ? AND user_id = ?`)
+        .get(conversationId.trim(), userId);
+      if (!owned) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+      validatedConversationId = conversationId.trim();
+    }
+
+    const dims = await detectImageDimensions(parsed.buffer, normalizedMime);
+    const metadata: Record<string, unknown> = {};
+    if (typeof filename === "string" && filename.trim()) {
+      metadata.filename = filename.trim().slice(0, 200);
+    }
+
+    const asset = saveMediaAsset({
+      userId,
+      conversationId: validatedConversationId,
+      kind,
+      mimeType: normalizedMime,
+      data: parsed.buffer,
+      width: dims?.width ?? null,
+      height: dims?.height ?? null,
+      metadata,
+    });
+
+    return res.status(201).json({
+      assetId: asset.id,
+      url: asset.url,
+      thumbUrl: asset.thumbUrl,
+      mimeType: asset.mimeType,
+      width: asset.width,
+      height: asset.height,
+      sizeBytes: asset.sizeBytes,
+    });
+  } catch (error) {
+    console.error("Error uploading media asset:", error);
+    return res.status(500).json({ error: "Failed to upload media asset" });
   }
 });
 

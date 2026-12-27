@@ -14,7 +14,7 @@
 | Phase 2 | Live Execution Status: Hot-Swap, Queue & Denoise Progress in UI | Done | Phase 1 |
 | Phase 3 | Server-Side Chat Persistence & Archive-by-Default Lifecycle | Done | Phase 0 |
 | Phase 4 | Image Generation & Image Editing (Studio + Chat Attachments & Masking) | Planned | Phases 2, 3 |
-| Phase 5 | Chat-as-a-Harness: System Prompt Overhaul & Built-In Tool Loop | Planned | Phases 3, 4 |
+| Phase 5 | Chat-as-a-Harness: System Prompt Overhaul & Built-In Tool Loop | Done | Phases 3, 4 |
 | Phase 6 | Page-by-Page Gateway Polish & Home-Server Cohesion | Planned | Phases 1–5 |
 
 ---

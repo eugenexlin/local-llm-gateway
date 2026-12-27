@@ -6,6 +6,7 @@ export interface ModelInfo {
   configuredName: string;
   contextLength: number | null;
   type?: 'chat' | 'image' | string;
+  supportsVision?: boolean;
   loras?: string[];
   provider?: string;
   ownedBy?: string;
@@ -173,6 +174,54 @@ export function getModelInfo(): Record<string, ModelInfo> {
   return result;
 }
 
+function extractSupportsVision(match: any): boolean | undefined {
+  if (!match || typeof match !== "object") return undefined;
+
+  if (typeof match.supports_vision === "boolean") return match.supports_vision;
+  if (typeof match.supportsVision === "boolean") return match.supportsVision;
+  if (typeof match.vision === "boolean") return match.vision;
+  if (typeof match.multimodal === "boolean") return match.multimodal;
+  if (typeof match.has_mmproj === "boolean") return match.has_mmproj;
+  if (typeof match.mmproj === "string" && match.mmproj.trim().length > 0) {
+    return true;
+  }
+
+  if (match.capabilities && typeof match.capabilities === "object") {
+    if (typeof match.capabilities.vision === "boolean") {
+      return match.capabilities.vision;
+    }
+    if (typeof match.capabilities.image_input === "boolean") {
+      return match.capabilities.image_input;
+    }
+  }
+
+  const modalityArrays = [
+    match.input_modalities,
+    match.modalities,
+    match.architecture?.input_modalities,
+  ];
+  for (const arr of modalityArrays) {
+    if (Array.isArray(arr)) {
+      const lower = arr
+        .filter((x: unknown): x is string => typeof x === "string")
+        .map((x: string) => x.toLowerCase());
+      if (lower.some((m: string) => m === "image" || m === "vision")) {
+        return true;
+      }
+      if (lower.length > 0) {
+        return false;
+      }
+    }
+  }
+
+  if (typeof match.architecture?.modality === "string") {
+    const mod = match.architecture.modality.toLowerCase();
+    if (mod.includes("image") || mod.includes("vision")) return true;
+  }
+
+  return undefined;
+}
+
 export function extractModelMetadata(match: any, configuredName: string): ModelInfo {
   const upstreamId = match.id || match.name;
   const contextLength = extractContextLength(match);
@@ -180,6 +229,7 @@ export function extractModelMetadata(match: any, configuredName: string): ModelI
     typeof match.type === "string" && match.type.trim().length > 0
       ? match.type.trim()
       : undefined;
+  const supportsVision = extractSupportsVision(match);
   const loras = Array.isArray(match.loras)
     ? match.loras.filter((item: unknown): item is string => typeof item === "string")
     : undefined;
@@ -188,6 +238,7 @@ export function extractModelMetadata(match: any, configuredName: string): ModelI
     configuredName,
     contextLength,
     ...(modelType ? { type: modelType } : {}),
+    ...(supportsVision !== undefined ? { supportsVision } : {}),
     ...(loras ? { loras } : {}),
     provider: match.provider || undefined,
     ownedBy: match.owned_by || undefined,

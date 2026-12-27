@@ -183,8 +183,10 @@ export async function ensureThumbnail(
       fs.writeFileSync(tmpPath, buf);
       fs.renameSync(tmpPath, outPath);
       return { diskPath: outPath, mimeType: outMime };
-    } catch (err) {
-      console.warn("[thumbnailer] Failed to generate thumbnail:", err);
+    } catch (err: unknown) {
+      if ((err as { code?: string } | null)?.code !== "ENOENT") {
+        console.warn("[thumbnailer] Failed to generate thumbnail:", err);
+      }
       return null;
     } finally {
       releaseSlot();

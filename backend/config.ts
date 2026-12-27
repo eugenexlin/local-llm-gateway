@@ -7,6 +7,8 @@ export interface ModelConfig {
   name: string;
   /** Optional UI label; name remains the canonical upstream model ID. */
   displayName?: string;
+  /** Optional manual override indicating whether this chat model accepts image inputs. */
+  supportsVision?: boolean;
   url: string;
 }
 

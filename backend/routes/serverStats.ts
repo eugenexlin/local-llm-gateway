@@ -70,6 +70,7 @@ router.get("/config", (req: Request, res: Response) => {
       displayName: m.displayName,
       url: m.url,
       ...(modelInfo[m.name] || {}),
+      ...(m.supportsVision !== undefined ? { supportsVision: m.supportsVision } : {}),
     })),
   }));
   res.json(servers);
