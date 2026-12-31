@@ -13,6 +13,7 @@ import {
   listWorkspaces,
   parseMarkersContent,
   parsePromptsContent,
+  renameWorkspace,
   sanitizePromptItems,
   saveWorkspaceMarkers,
   saveWorkspacePrompts,
@@ -22,6 +23,9 @@ import {
   clearBatchVerifyJob,
   getBatchVerifyJob,
   getLatestBatchVerifyJob,
+  hasRunningBatchVerifyJob,
+  renameBatchVerifyWorkspace,
+  rerunBatchVerifyItem,
   runSandboxOneShot,
   startBatchVerify,
   syncBatchVerifyJobOnRemovals,
@@ -124,6 +128,52 @@ router.get(
     } catch (error) {
       console.error("Error reading workspace:", error);
       return res.status(500).json({ error: "Failed to read workspace" });
+    }
+  },
+);
+
+// POST /api/abliterate/workspaces/:name/rename
+router.post(
+  "/workspaces/:name/rename",
+  requireAuth,
+  (req: SessionRequest, res: Response) => {
+    try {
+      const oldName = getParam(req.params.name);
+      const rawNew =
+        typeof req.body?.new_name === "string"
+          ? req.body.new_name.trim()
+          : typeof req.body?.name === "string"
+            ? req.body.name.trim()
+            : "";
+
+      if (!isValidWorkspaceName(oldName)) {
+        return res.status(400).json({ error: "Invalid source workspace name" });
+      }
+      if (!isValidWorkspaceName(rawNew)) {
+        return res.status(400).json({
+          error:
+            "Invalid new workspace name. Use 1-64 characters: letters, numbers, '-' or '_'.",
+        });
+      }
+      if (hasRunningBatchVerifyJob(oldName)) {
+        return res.status(409).json({
+          error: `Cannot rename "${oldName}" while a batch verification job is running on it.`,
+        });
+      }
+
+      const detail = renameWorkspace(oldName, rawNew);
+      renameBatchVerifyWorkspace(oldName, rawNew);
+      return res.json(detail);
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : "Failed to rename workspace";
+      if (msg.includes("not found")) {
+        return res.status(404).json({ error: msg });
+      }
+      if (msg.includes("already exists")) {
+        return res.status(409).json({ error: msg });
+      }
+      return res.status(400).json({ error: msg });
     }
   },
 );
@@ -473,6 +523,86 @@ router.post(
     } catch (error) {
       console.error("Error starting batch verify:", error);
       return res.status(500).json({ error: "Failed to start batch verification" });
+    }
+  },
+);
+
+// POST /api/abliterate/sandbox/batch-verify/rerun-item
+router.post(
+  "/sandbox/batch-verify/rerun-item",
+  requireAuth,
+  async (req: SessionRequest, res: Response) => {
+    try {
+      const workspace =
+        typeof req.body?.workspace === "string" ? req.body.workspace.trim() : "";
+      const split = parseSplit(req.body?.split);
+      const index = req.body?.index;
+
+      if (!isValidWorkspaceName(workspace)) {
+        return res
+          .status(400)
+          .json({ error: "Valid 'workspace' name is required" });
+      }
+      if (!split) {
+        return res
+          .status(400)
+          .json({ error: "'split' must be either 'good' or 'bad'" });
+      }
+      if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+        return res
+          .status(400)
+          .json({ error: "Valid non-negative integer 'index' is required" });
+      }
+
+      const keyValidation = validateRequiredApiKeyForUser(
+        req.body?.key_id,
+        req.user?.id,
+      );
+      if (!keyValidation.ok) {
+        return res
+          .status(keyValidation.status)
+          .json({ error: keyValidation.error });
+      }
+
+      const result = await rerunBatchVerifyItem({
+        instance_id:
+          typeof req.body?.instance_id === "string"
+            ? req.body.instance_id.trim()
+            : undefined,
+        workspace,
+        split,
+        index,
+        model:
+          typeof req.body?.model === "string" ? req.body.model.trim() : undefined,
+        lora:
+          typeof req.body?.lora === "string" ? req.body.lora.trim() : undefined,
+        system_prompt:
+          typeof req.body?.system_prompt === "string"
+            ? req.body.system_prompt
+            : undefined,
+        max_tokens:
+          typeof req.body?.max_tokens === "number"
+            ? req.body.max_tokens
+            : undefined,
+        temperature:
+          typeof req.body?.temperature === "number"
+            ? req.body.temperature
+            : undefined,
+        disable_thinking:
+          typeof req.body?.disable_thinking === "boolean"
+            ? req.body.disable_thinking
+            : true,
+        api_key_id: keyValidation.keyId,
+      });
+
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
+      }
+
+      return res.json({ job: result.job, item: result.item });
+    } catch (error) {
+      console.error("Error rerunning batch verify item:", error);
+      return res.status(500).json({ error: "Failed to rerun prompt" });
     }
   },
 );

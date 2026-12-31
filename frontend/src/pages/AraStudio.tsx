@@ -228,6 +228,25 @@ const AraStudio: React.FC = () => {
     await loadWorkspaces(name);
   };
 
+  const handleRenameWorkspace = async (oldName: string, newName: string) => {
+    const res = await fetch(
+      `/api/abliterate/workspaces/${encodeURIComponent(oldName)}/rename`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_name: newName }),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(formatApiError(data, "Failed to rename workspace"));
+    }
+    setWorkspace(data as WorkspaceDetail);
+    setSelectedWorkspaceName(newName);
+    await loadWorkspaces(newName);
+  };
+
   const handleDeleteWorkspace = async (name: string) => {
     const res = await fetch(
       `/api/abliterate/workspaces/${encodeURIComponent(name)}`,
@@ -504,6 +523,7 @@ const AraStudio: React.FC = () => {
             loading={loadingWorkspace}
             onSelectWorkspace={setSelectedWorkspaceName}
             onCreateWorkspace={handleCreateWorkspace}
+            onRenameWorkspace={handleRenameWorkspace}
             onDeleteWorkspace={handleDeleteWorkspace}
             onDeduplicate={handleDeduplicate}
           />

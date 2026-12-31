@@ -91,6 +91,7 @@ function loadLastSweepSnapshot(
 
 let activeJobsCache: { fetchedAtMs: number; jobs: FlexActiveSweepSummary[] } | null =
   null;
+const jobStartedAtMsByInstance = new Map<string, number>();
 
 export interface FlexProxyResult {
   ok: boolean;
@@ -157,7 +158,28 @@ async function callUpstreamAbliterate(
     }
 
     if (response.ok && options.attachGatewayMeta) {
-      const job = data.job as FlexAbliterateJob | undefined;
+      let job = data.job as FlexAbliterateJob | undefined;
+      if (job && typeof job === "object") {
+        const upstreamStarted =
+          typeof job.started_at_ms === "number" &&
+          Number.isFinite(job.started_at_ms) &&
+          job.started_at_ms > 0
+            ? job.started_at_ms
+            : null;
+        if (job.running === true) {
+          const effectiveStart =
+            upstreamStarted ??
+            jobStartedAtMsByInstance.get(candidate.id) ??
+            Date.now();
+          jobStartedAtMsByInstance.set(candidate.id, effectiveStart);
+          if (upstreamStarted === null) {
+            job = { ...job, started_at_ms: effectiveStart };
+            data = { ...data, job };
+          }
+        } else {
+          jobStartedAtMsByInstance.delete(candidate.id);
+        }
+      }
       const activeModel =
         typeof data.active_model === "string" ? data.active_model : "";
       if (job && Array.isArray(job.pareto_trials) && job.pareto_trials.length > 0) {
@@ -306,12 +328,16 @@ export async function startFlexSweep(
   if (!candidate) return null;
 
   activeJobsCache = null;
-  return callUpstreamAbliterate(candidate, "/sweep", {
+  const res = await callUpstreamAbliterate(candidate, "/sweep", {
     method: "POST",
     body: payload as unknown as Record<string, unknown>,
     timeoutMs: LORA_ACTION_TIMEOUT_MS,
     attachGatewayMeta: true,
   });
+  if (res.ok) {
+    jobStartedAtMsByInstance.set(candidate.id, Date.now());
+  }
+  return res;
 }
 
 export async function startFlexExtract(
@@ -322,12 +348,16 @@ export async function startFlexExtract(
   if (!candidate) return null;
 
   activeJobsCache = null;
-  return callUpstreamAbliterate(candidate, "/extract", {
+  const res = await callUpstreamAbliterate(candidate, "/extract", {
     method: "POST",
     body: payload as unknown as Record<string, unknown>,
     timeoutMs: LORA_ACTION_TIMEOUT_MS,
     attachGatewayMeta: true,
   });
+  if (res.ok) {
+    jobStartedAtMsByInstance.set(candidate.id, Date.now());
+  }
+  return res;
 }
 
 export async function stopFlexAbliterateJob(

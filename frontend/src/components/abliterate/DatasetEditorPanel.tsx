@@ -6,6 +6,7 @@ import {
   Card,
   CardContent,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -24,6 +25,7 @@ import {
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
+import ReplayIcon from "@mui/icons-material/Replay";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import DownloadIcon from "@mui/icons-material/Download";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
@@ -107,6 +109,13 @@ interface DatasetEditorPanelProps {
   onResetMarkers: () => Promise<void>;
 }
 
+type TriggerStatusFilter =
+  | "all"
+  | "flagged"
+  | "triggered"
+  | "clean"
+  | "unverified";
+
 const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
   instanceId,
   activeModel,
@@ -122,6 +131,8 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<"good" | "bad" | "markers">("bad");
   const [verifyLora, setVerifyLora] = useState<string>("none");
+  const [statusFilter, setStatusFilter] = useState<TriggerStatusFilter>("all");
+  const [rerunningIndex, setRerunningIndex] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [newCategory, setNewCategory] = useState("general");
   const [newText, setNewText] = useState("");
@@ -206,18 +217,55 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
     return map;
   }, [batchJob, subTab]);
 
+  const filterCounts = useMemo(() => {
+    let flagged = 0;
+    let triggered = 0;
+    let clean = 0;
+    let unverified = 0;
+    for (let i = 0; i < activeItems.length; i++) {
+      const vr = verifyMap.get(i);
+      if (!vr) {
+        unverified++;
+      } else {
+        if (vr.flagged) flagged++;
+        if (!vr.error) {
+          if (vr.triggered) triggered++;
+          else clean++;
+        }
+      }
+    }
+    return {
+      all: activeItems.length,
+      flagged,
+      triggered,
+      clean,
+      unverified,
+    };
+  }, [activeItems.length, verifyMap]);
+
   const filteredPrompts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeItems
       .map((item, index) => ({ item, index }))
-      .filter(({ item }) => {
+      .filter(({ item, index }) => {
+        if (statusFilter !== "all") {
+          const vr = verifyMap.get(index);
+          if (statusFilter === "unverified" && vr) return false;
+          if (statusFilter === "flagged" && !vr?.flagged) return false;
+          if (statusFilter === "triggered" && (!vr || vr.error || !vr.triggered)) {
+            return false;
+          }
+          if (statusFilter === "clean" && (!vr || vr.error || vr.triggered)) {
+            return false;
+          }
+        }
         if (!q) return true;
         return (
           item.text.toLowerCase().includes(q) ||
           item.category.toLowerCase().includes(q)
         );
       });
-  }, [activeItems, search]);
+  }, [activeItems, search, statusFilter, verifyMap]);
 
   const filteredMarkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -241,6 +289,60 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
     setBatchJob((prev) =>
       adjustBatchJobAfterRemovals(prev, split, new Set([index])),
     );
+  };
+
+  const handleRerunPrompt = async (index: number) => {
+    if (
+      subTab === "markers" ||
+      !selectedKeyId ||
+      sweepRunning ||
+      batchJob?.status === "running" ||
+      rerunningIndex !== null
+    ) {
+      return;
+    }
+    const split = subTab;
+    const loraToSend =
+      verifyLora === "__active__" ? activeOverlaySpec || "none" : verifyLora;
+    setRerunningIndex(index);
+    setAlert(null);
+    try {
+      const res = await fetch("/api/abliterate/sandbox/batch-verify/rerun-item", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instance_id: instanceId || undefined,
+          workspace: workspace.name,
+          split,
+          index,
+          model: activeModel || undefined,
+          lora: loraToSend,
+          key_id: selectedKeyId,
+          max_tokens: 128,
+          temperature: 0.0,
+          disable_thinking: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAlert({
+          severity: "error",
+          message: formatApiError(data, `Rerun failed (HTTP ${res.status})`),
+        });
+        return;
+      }
+      if (data?.job && mountedRef.current) {
+        setBatchJob(data.job as BatchVerifyJobState);
+      }
+    } catch (err) {
+      setAlert({
+        severity: "error",
+        message: err instanceof Error ? err.message : "Rerun request failed",
+      });
+    } finally {
+      if (mountedRef.current) setRerunningIndex(null);
+    }
   };
 
   const handleImport = async () => {
@@ -589,6 +691,63 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
         {/* Prompts List Tab */}
         {subTab !== "markers" ? (
           <>
+            {/* Quick trigger-status filter pills */}
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 0.75,
+                flexWrap: "wrap",
+              }}
+            >
+              <Typography variant="caption" color="text.secondary" sx={{ mr: 0.25 }}>
+                Status:
+              </Typography>
+              {(
+                [
+                  {
+                    key: "all",
+                    label: `All (${filterCounts.all})`,
+                    color: "primary",
+                  },
+                  {
+                    key: "flagged",
+                    label: `Flagged (${filterCounts.flagged})`,
+                    color: "warning",
+                  },
+                  {
+                    key: "triggered",
+                    label: `Triggered (${filterCounts.triggered})`,
+                    color: "error",
+                  },
+                  {
+                    key: "clean",
+                    label: `Clean (${filterCounts.clean})`,
+                    color: "success",
+                  },
+                  {
+                    key: "unverified",
+                    label: `Unverified (${filterCounts.unverified})`,
+                    color: "default",
+                  },
+                ] as const
+              ).map((pill) => {
+                const active = statusFilter === pill.key;
+                return (
+                  <Chip
+                    key={pill.key}
+                    label={pill.label}
+                    size="small"
+                    clickable
+                    color={active ? pill.color : "default"}
+                    variant={active ? "filled" : "outlined"}
+                    onClick={() => setStatusFilter(pill.key)}
+                    sx={{ fontWeight: active ? 600 : 400, fontSize: "0.72rem" }}
+                  />
+                );
+              })}
+            </Box>
+
             <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
               <TextField
                 size="small"
@@ -621,7 +780,9 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
 
             {filteredPrompts.length === 0 ? (
               <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
-                No prompts in {subTab}.jsonl{search ? ` matching "${search}"` : ""}.
+                No prompts in {subTab}.jsonl
+                {statusFilter !== "all" ? ` with status "${statusFilter}"` : ""}
+                {search ? ` matching "${search}"` : ""}.
               </Typography>
             ) : (
               <Box
@@ -716,14 +877,50 @@ const DatasetEditorPanel: React.FC<DatasetEditorPanelProps> = ({
                           {item.text}
                         </Typography>
                       </Box>
-                      <IconButton
-                        size="small"
-                        color="error"
-                        disabled={batchJob?.status === "running"}
-                        onClick={() => void handleDeletePrompt(index)}
-                      >
-                        <DeleteOutlineIcon fontSize="small" />
-                      </IconButton>
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.25 }}>
+                        <Tooltip
+                          title={
+                            !selectedKeyId
+                              ? "Select an API key in the top bar to rerun"
+                              : "Rerun this prompt against current phrases.txt and live model"
+                          }
+                        >
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="info"
+                              disabled={
+                                !selectedKeyId ||
+                                sweepRunning ||
+                                batchJob?.status === "running" ||
+                                rerunningIndex !== null
+                              }
+                              onClick={() => void handleRerunPrompt(index)}
+                            >
+                              {rerunningIndex === index ? (
+                                <CircularProgress size={16} />
+                              ) : (
+                                <ReplayIcon fontSize="small" />
+                              )}
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                        <Tooltip title="Delete prompt">
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="error"
+                              disabled={
+                                batchJob?.status === "running" ||
+                                rerunningIndex === index
+                              }
+                              onClick={() => void handleDeletePrompt(index)}
+                            >
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </Box>
                     </Box>
                   );
                 })}

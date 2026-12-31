@@ -22,6 +22,7 @@ import {
   Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
+import EditIcon from "@mui/icons-material/Edit";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
@@ -42,6 +43,7 @@ interface WorkspaceHeaderBarProps {
   loading: boolean;
   onSelectWorkspace: (name: string) => void;
   onCreateWorkspace: (name: string) => Promise<void>;
+  onRenameWorkspace: (oldName: string, newName: string) => Promise<void>;
   onDeleteWorkspace: (name: string) => Promise<void>;
   onDeduplicate: (split: DatasetSplit) => Promise<void>;
 }
@@ -53,6 +55,7 @@ const WorkspaceHeaderBar: React.FC<WorkspaceHeaderBarProps> = ({
   loading,
   onSelectWorkspace,
   onCreateWorkspace,
+  onRenameWorkspace,
   onDeleteWorkspace,
   onDeduplicate,
 }) => {
@@ -60,6 +63,10 @@ const WorkspaceHeaderBar: React.FC<WorkspaceHeaderBarProps> = ({
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [advisorOpen, setAdvisorOpen] = useState(false);
   const [deduping, setDeduping] = useState<DatasetSplit | null>(null);
@@ -79,6 +86,27 @@ const WorkspaceHeaderBar: React.FC<WorkspaceHeaderBarProps> = ({
       );
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleRename = async () => {
+    const trimmed = renameTarget.trim();
+    if (!selectedWorkspaceName || !trimmed) return;
+    if (trimmed === selectedWorkspaceName) {
+      setRenameOpen(false);
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await onRenameWorkspace(selectedWorkspaceName, trimmed);
+      setRenameOpen(false);
+    } catch (err) {
+      setRenameError(
+        err instanceof Error ? err.message : "Failed to rename workspace",
+      );
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -150,15 +178,29 @@ const WorkspaceHeaderBar: React.FC<WorkspaceHeaderBarProps> = ({
             </Button>
 
             {selectedWorkspaceName && (
-              <Tooltip title={`Delete workspace "${selectedWorkspaceName}"`}>
-                <IconButton
-                  size="small"
-                  color="error"
-                  onClick={() => setDeleteConfirmOpen(true)}
-                >
-                  <DeleteOutlineIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
+              <>
+                <Tooltip title={`Rename workspace "${selectedWorkspaceName}"`}>
+                  <IconButton
+                    size="small"
+                    onClick={() => {
+                      setRenameError(null);
+                      setRenameTarget(selectedWorkspaceName);
+                      setRenameOpen(true);
+                    }}
+                  >
+                    <EditIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                <Tooltip title={`Delete workspace "${selectedWorkspaceName}"`}>
+                  <IconButton
+                    size="small"
+                    color="error"
+                    onClick={() => setDeleteConfirmOpen(true)}
+                  >
+                    <DeleteOutlineIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              </>
             )}
           </Box>
 
@@ -405,6 +447,56 @@ const WorkspaceHeaderBar: React.FC<WorkspaceHeaderBarProps> = ({
             onClick={() => void handleCreate()}
           >
             {creating ? "Creating..." : "Create"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Rename Workspace Dialog */}
+      <Dialog
+        open={renameOpen}
+        onClose={() => setRenameOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Rename Workspace</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            Renames folder <strong>{selectedWorkspaceName}</strong> under{" "}
+            <code>abliterate-workspaces/</code>. Future sweeps will use the new
+            workspace name for their server journal.
+          </Typography>
+          <TextField
+            autoFocus
+            fullWidth
+            size="small"
+            label="New Workspace Name"
+            value={renameTarget}
+            onChange={(e) => setRenameTarget(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleRename();
+            }}
+            helperText="Letters, numbers, '-' and '_' only."
+          />
+          {renameError && (
+            <Alert severity="error" sx={{ mt: 1.5 }}>
+              {renameError}
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 2, pb: 2 }}>
+          <Button variant="outlined" onClick={() => setRenameOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={
+              renaming ||
+              !renameTarget.trim() ||
+              renameTarget.trim() === selectedWorkspaceName
+            }
+            onClick={() => void handleRename()}
+          >
+            {renaming ? "Renaming..." : "Rename"}
           </Button>
         </DialogActions>
       </Dialog>

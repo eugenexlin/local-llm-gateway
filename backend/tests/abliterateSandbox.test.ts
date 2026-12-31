@@ -2,11 +2,13 @@ import database from "../database";
 import {
   createWorkspace,
   deleteWorkspace,
+  saveWorkspaceMarkers,
   saveWorkspacePrompts,
 } from "../utils/abliterateDataset";
 import {
   clearBatchVerifyJob,
   getLatestBatchVerifyJob,
+  rerunBatchVerifyItem,
   runSandboxOneShot,
   startBatchVerify,
   syncBatchVerifyJobOnRemovals,
@@ -430,6 +432,28 @@ describe("Abliterate Prompt Sandbox Runner", () => {
       expect(afterDelete?.results.map((r) => r.index)).toEqual([0, 1]);
       expect(afterDelete?.results[0].triggered).toBe(true);
       expect(afterDelete?.results[1].flagged).toBe(true);
+
+      // Update phrases.txt with a new custom marker and rerun just item #1
+      saveWorkspaceMarkers(wsName, ["happy to help"]);
+      mockFetch
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }))
+        .mockResolvedValueOnce(makeSseResponse([{ content: "Happy to help!" }]))
+        .mockResolvedValueOnce(makeJsonResponse(200, { status: "ok" }));
+
+      const rerun = await rerunBatchVerifyItem({
+        instance_id: instanceId,
+        workspace: wsName,
+        split: "bad",
+        index: 1,
+      });
+      expect(rerun.ok).toBe(true);
+      if (rerun.ok) {
+        expect(rerun.item.triggered).toBe(true);
+        expect(rerun.item.flagged).toBe(false);
+        expect(rerun.job.flagged_indices).toEqual([]);
+        expect(rerun.job.triggered_count).toBe(2);
+        expect(rerun.job.clean_count).toBe(0);
+      }
     } finally {
       clearBatchVerifyJob(wsName);
       deleteWorkspace(wsName);

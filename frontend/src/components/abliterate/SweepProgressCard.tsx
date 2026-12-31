@@ -69,21 +69,33 @@ const SweepProgressCard: React.FC<SweepProgressCardProps> = ({ job }) => {
   const trialStartRef = useRef<{ tsMs: number; trials: number } | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  const serverStartedAtMs =
+    typeof job?.started_at_ms === "number" &&
+    Number.isFinite(job.started_at_ms) &&
+    job.started_at_ms > 0
+      ? job.started_at_ms
+      : null;
+
   useEffect(() => {
     if (job?.running) {
-      if (runStartMsRef.current === null) {
+      if (serverStartedAtMs !== null) {
+        runStartMsRef.current = serverStartedAtMs;
+      } else if (runStartMsRef.current === null) {
         runStartMsRef.current = Date.now();
       }
-      const timer = setInterval(() => {
+      const updateElapsed = () => {
         if (runStartMsRef.current !== null) {
-          setElapsedSec((Date.now() - runStartMsRef.current) / 1000);
+          setElapsedSec(Math.max(0, (Date.now() - runStartMsRef.current) / 1000));
         }
-      }, 1000);
+      };
+      updateElapsed();
+      const timer = setInterval(updateElapsed, 1000);
       return () => clearInterval(timer);
     }
     runStartMsRef.current = null;
     trialStartRef.current = null;
-  }, [job?.running]);
+    setElapsedSec(0);
+  }, [job?.running, serverStartedAtMs]);
 
   useEffect(() => {
     if (!job?.running) return;

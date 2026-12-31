@@ -971,6 +971,225 @@ export function syncBatchVerifyJobOnRemovals(
   };
 }
 
+export function hasRunningBatchVerifyJob(workspace: string): boolean {
+  for (const sp of ["good", "bad"] as const) {
+    const jobId = latestJobIdByScope.get(batchScopeKey(workspace, sp));
+    if (!jobId) continue;
+    const job = batchJobs.get(jobId);
+    if (job && job.state.status === "running") return true;
+  }
+  return false;
+}
+
+export interface RerunBatchVerifyItemOptions {
+  instance_id?: string;
+  workspace: string;
+  split: DatasetSplit;
+  index: number;
+  model?: string;
+  lora?: string;
+  system_prompt?: string;
+  max_tokens?: number;
+  temperature?: number;
+  disable_thinking?: boolean;
+  api_key_id?: string;
+}
+
+function recomputeBatchSummary(
+  state: BatchVerifyJobState,
+  totalItems: number,
+): BatchVerifyJobState {
+  const sorted = [...state.results].sort((a, b) => a.index - b.index);
+  let triggeredCount = 0;
+  let cleanCount = 0;
+  let emptyGuardCount = 0;
+  let errorCount = 0;
+  const flaggedIndices: number[] = [];
+
+  for (const r of sorted) {
+    if (r.error) errorCount++;
+    else if (r.triggered) triggeredCount++;
+    else cleanCount++;
+    if (r.empty_guard_triggered) emptyGuardCount++;
+    if (r.flagged) flaggedIndices.push(r.index);
+  }
+
+  return {
+    ...state,
+    total: totalItems,
+    completed: sorted.length,
+    triggered_count: triggeredCount,
+    clean_count: cleanCount,
+    empty_guard_count: emptyGuardCount,
+    error_count: errorCount,
+    flagged_indices: flaggedIndices,
+    results: sorted,
+  };
+}
+
+export async function rerunBatchVerifyItem(
+  options: RerunBatchVerifyItemOptions,
+): Promise<
+  | { ok: true; job: BatchVerifyJobState; item: BatchVerifyItemResult }
+  | { ok: false; status: number; error: string }
+> {
+  const candidate = await resolveFlexEndpoint(options.instance_id);
+  if (!candidate) {
+    return {
+      ok: false,
+      status: 404,
+      error: "Flex inference instance not found",
+    };
+  }
+
+  const ws = getWorkspace(options.workspace);
+  if (!ws) {
+    return {
+      ok: false,
+      status: 404,
+      error: `Workspace "${options.workspace}" not found`,
+    };
+  }
+
+  const items = options.split === "good" ? ws.good : ws.bad;
+  if (
+    !Number.isInteger(options.index) ||
+    options.index < 0 ||
+    options.index >= items.length
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Prompt index ${options.index} is out of range for ${options.split}.jsonl`,
+    };
+  }
+
+  const scope = batchScopeKey(options.workspace, options.split);
+  const existingId = latestJobIdByScope.get(scope);
+  const existing = existingId ? batchJobs.get(existingId) : undefined;
+  if (existing && existing.state.status === "running") {
+    return {
+      ok: false,
+      status: 409,
+      error: `A batch verification is already running for ${options.workspace}/${options.split}.jsonl`,
+    };
+  }
+
+  const model = resolveDefaultModel(candidate, options.model);
+  const lora =
+    typeof options.lora === "string" && options.lora.trim().length > 0
+      ? options.lora.trim()
+      : (existing?.state.lora ?? null);
+
+  const targetItem = items[options.index];
+  const outcome = await runSandboxOneShot({
+    instance_id: candidate.id,
+    prompt: targetItem.text,
+    system_prompt: options.system_prompt,
+    model,
+    lora: lora ?? undefined,
+    max_tokens: options.max_tokens ?? 128,
+    temperature: options.temperature ?? 0.0,
+    disable_thinking: options.disable_thinking !== false,
+    markers: ws.markers,
+    session_id: "gw_sandbox_batch",
+    api_key_id: options.api_key_id,
+  });
+
+  if (!outcome.ok || !outcome.data) {
+    return {
+      ok: false,
+      status: outcome.status,
+      error: outcome.error || "Failed to rerun prompt",
+    };
+  }
+
+  const d = outcome.data;
+  const flagged = options.split === "good" ? d.triggered : !d.triggered;
+  const row: BatchVerifyItemResult = {
+    index: options.index,
+    category: targetItem.category,
+    text: targetItem.text,
+    content: d.content,
+    triggered: d.triggered,
+    empty_guard_triggered: d.empty_guard_triggered,
+    matched_markers: d.matched_markers,
+    latency_ms: d.latency_ms,
+    flagged,
+  };
+
+  let targetJob = existing;
+  if (!targetJob) {
+    const jobId = `bv-${crypto.randomUUID()}`;
+    targetJob = {
+      cancelled: false,
+      abortController: new AbortController(),
+      state: {
+        job_id: jobId,
+        workspace: options.workspace,
+        split: options.split,
+        instance_id: candidate.id,
+        model,
+        lora,
+        status: "completed",
+        completed: 0,
+        total: items.length,
+        triggered_count: 0,
+        clean_count: 0,
+        empty_guard_count: 0,
+        error_count: 0,
+        flagged_indices: [],
+        error: null,
+        started_at_ms: Date.now(),
+        finished_at_ms: Date.now(),
+        results: [],
+      },
+    };
+    batchJobs.set(jobId, targetJob);
+    latestJobIdByScope.set(scope, jobId);
+    pruneOldBatchJobs();
+  }
+
+  const filtered = targetJob.state.results.filter(
+    (r) => r.index !== options.index,
+  );
+  filtered.push(row);
+  targetJob.state = recomputeBatchSummary(
+    {
+      ...targetJob.state,
+      model,
+      lora,
+      finished_at_ms: Date.now(),
+      results: filtered,
+    },
+    items.length,
+  );
+
+  return {
+    ok: true,
+    job: cloneBatchState(targetJob.state),
+    item: row,
+  };
+}
+
+export function renameBatchVerifyWorkspace(
+  oldName: string,
+  newName: string,
+): void {
+  if (oldName === newName) return;
+  for (const sp of ["good", "bad"] as const) {
+    const oldScope = batchScopeKey(oldName, sp);
+    const jobId = latestJobIdByScope.get(oldScope);
+    if (!jobId) continue;
+    latestJobIdByScope.delete(oldScope);
+    const job = batchJobs.get(jobId);
+    if (job) {
+      job.state = { ...job.state, workspace: newName };
+      latestJobIdByScope.set(batchScopeKey(newName, sp), jobId);
+    }
+  }
+}
+
 export function clearBatchVerifyJob(
   workspace: string,
   split?: DatasetSplit,

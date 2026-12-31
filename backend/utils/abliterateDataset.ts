@@ -661,6 +661,30 @@ export function saveWorkspaceMarkers(
   return getWorkspace(name, rootDir, hostRoot)!;
 }
 
+export function renameWorkspace(
+  oldName: string,
+  newName: string,
+  rootDir = config.flexDatasetsDir,
+  hostRoot = config.flexDatasetsHostDir,
+): WorkspaceDetail {
+  const oldDir = resolveWorkspaceDir(oldName, rootDir);
+  const newDir = resolveWorkspaceDir(newName, rootDir);
+
+  if (!fs.existsSync(oldDir) || !fs.statSync(oldDir).isDirectory()) {
+    throw new Error(`Workspace "${oldName}" not found`);
+  }
+  if (oldName === newName) {
+    return getWorkspace(oldName, rootDir, hostRoot)!;
+  }
+  if (fs.existsSync(newDir)) {
+    throw new Error(`Workspace "${newName}" already exists`);
+  }
+
+  fs.renameSync(oldDir, newDir);
+  chmodIgnoreError(newDir, 0o777);
+  return getWorkspace(newName, rootDir, hostRoot)!;
+}
+
 export function deleteWorkspace(
   name: string,
   rootDir = config.flexDatasetsDir,

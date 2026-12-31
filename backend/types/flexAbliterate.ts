@@ -57,6 +57,7 @@ export interface FlexAbliterateJob {
   completed_trials: number;
   total_trials: number;
   active_trial_id: number | null;
+  started_at_ms?: number | null;
   pareto_trials: FlexParetoTrial[];
 }
 

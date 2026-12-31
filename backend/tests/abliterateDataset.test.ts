@@ -16,6 +16,7 @@ import {
   normalizeForKeywordMatch,
   parseMarkersContent,
   parsePromptsContent,
+  renameWorkspace,
   saveWorkspaceMarkers,
   saveWorkspacePrompts,
   serializePromptsJsonl,
@@ -193,6 +194,30 @@ describe("Abliterate Dataset Store & Health Advisor", () => {
         expect(path.basename(config.flexDatasetsDir)).toBe("abliterate-workspaces");
         expect(path.basename(path.dirname(config.flexDatasetsDir))).not.toBe("backend");
       }
+    });
+
+    it("renames a workspace while preserving datasets and rejecting collisions", () => {
+      createWorkspace("ws_old", tmpRoot);
+      createWorkspace("ws_taken", tmpRoot);
+      saveWorkspacePrompts(
+        "ws_old",
+        "bad",
+        [{ category: "general", text: "Test refusal prompt" }],
+        tmpRoot,
+      );
+
+      expect(() => renameWorkspace("ws_old", "ws_taken", tmpRoot)).toThrow(
+        /already exists/,
+      );
+      expect(() => renameWorkspace("ws_old", "../bad", tmpRoot)).toThrow();
+
+      const renamed = renameWorkspace("ws_old", "ws_new", tmpRoot);
+      expect(renamed.name).toBe("ws_new");
+      expect(renamed.bad).toHaveLength(1);
+      expect(getWorkspace("ws_old", tmpRoot)).toBeNull();
+      expect(getWorkspace("ws_new", tmpRoot)?.bad[0].text).toBe(
+        "Test refusal prompt",
+      );
     });
   });
 });
