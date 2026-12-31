@@ -1,8 +1,11 @@
-import React, { useRef, useEffect, useCallback } from "react";
+import React, { useRef, useLayoutEffect, useCallback } from "react";
 import { Box, Typography } from "@mui/material";
 import ChatMessage from "./ChatMessage";
 import ChatDots from "./ChatDots";
 import { useChat } from "../../context/ChatContext";
+import { useStickyScroll } from "../../hooks/useStickyScroll";
+
+const getMainContent = () => document.getElementById("main-content");
 
 interface ChatMessageListProps {
   onMobileClose?: () => void;
@@ -21,71 +24,73 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
     scrollState,
   } = useChat();
   const { highlightIndex } = props;
-  const isAtBottomRef = useRef(true);
-  const prevMessagesLengthRef = useRef(0);
 
-  const handleScroll = useCallback(() => {
-    const el = document.getElementById("main-content");
-    if (!el) return;
-    const threshold = 30;
-    isAtBottomRef.current =
-      el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+  const updateTargetMessageIndex = useCallback(
+    (el: HTMLElement) => {
+      // because we want to target the element in the middle of screen calculate it
+      const userMessageIndices = messages
+        .map((msg, idx) => (msg.role === "user" ? idx : -1))
+        .filter((idx) => idx !== -1);
+      if (userMessageIndices.length === 0) return;
 
-    // because we want to target the element in the middle of screen calculate it
-    const userMessageIndices = messages
-      .map((msg, idx) => (msg.role === "user" ? idx : -1))
-      .filter((idx) => idx !== -1);
-    if (userMessageIndices.length === 0) return;
+      let closestIndex = -1;
+      let minDistance = Infinity;
+      const elRect = el.getBoundingClientRect();
 
-    let closestIndex = -1;
-    let minDistance = Infinity;
-    const elRect = el.getBoundingClientRect();
-
-    const parentTop = elRect.top / 2; // this is basically the height of the top bar to be subtracted
-    const targetOffset = el.clientHeight / 2 + 3; // plus few pixel to tie break so that seeking to the next number surely
-    for (let i = 0; i < userMessageIndices.length; i++) {
-      const msgIdx = userMessageIndices[i];
-      const child = el.querySelector(`[data-index="${msgIdx}"]`) as HTMLElement;
-      if (child) {
-        const childRect = child.getBoundingClientRect();
-        const distance = targetOffset - (childRect.top - parentTop);
-        if (distance >= 0 && distance < minDistance) {
-          minDistance = distance;
-          closestIndex = msgIdx;
+      const parentTop = elRect.top / 2; // this is basically the height of the top bar to be subtracted
+      const targetOffset = el.clientHeight / 2 + 3; // plus few pixel to tie break so that seeking to the next number surely
+      for (let i = 0; i < userMessageIndices.length; i++) {
+        const msgIdx = userMessageIndices[i];
+        const child = el.querySelector(
+          `[data-index="${msgIdx}"]`,
+        ) as HTMLElement;
+        if (child) {
+          const childRect = child.getBoundingClientRect();
+          const distance = targetOffset - (childRect.top - parentTop);
+          if (distance >= 0 && distance < minDistance) {
+            minDistance = distance;
+            closestIndex = msgIdx;
+          }
         }
       }
-    }
-    if (closestIndex !== -1) {
-      scrollState.targetMessageIndex = closestIndex;
-    }
-  }, [messages]);
+      if (closestIndex !== -1) {
+        scrollState.targetMessageIndex = closestIndex;
+      }
+    },
+    [messages, scrollState],
+  );
 
-  useEffect(() => {
-    const el = document.getElementById("main-content");
-    if (!el) return;
-    el.addEventListener("scroll", handleScroll, { passive: true });
-    return () => el.removeEventListener("scroll", handleScroll);
-  }, [handleScroll]);
+  const { scrollToBottomIfPinned, pinToBottom } = useStickyScroll({
+    getElement: getMainContent,
+    repinThresholdPx: 28,
+    onScroll: updateTargetMessageIndex,
+  });
 
-  useEffect(() => {
-    const el = document.getElementById("main-content");
-    if (!el) return;
+  const activeConversationId = activeConversation?.id ?? "";
+  const prevConversationIdRef = useRef<string>(activeConversationId);
+  const prevMessagesLengthRef = useRef<number>(0);
 
+  useLayoutEffect(() => {
+    const convChanged = prevConversationIdRef.current !== activeConversationId;
     const prevLen = prevMessagesLengthRef.current;
     const currLen = messages.length;
 
-    if (prevLen === 0 && currLen > 0) {
-      el.scrollTop = el.scrollHeight;
-      prevMessagesLengthRef.current = currLen;
+    prevConversationIdRef.current = activeConversationId;
+    prevMessagesLengthRef.current = currLen;
+
+    if (convChanged || (prevLen === 0 && currLen > 0) || currLen > prevLen) {
+      pinToBottom();
       return;
     }
 
-    if (isAtBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-
-    prevMessagesLengthRef.current = currLen;
-  }, [messages, isLoading]);
+    scrollToBottomIfPinned();
+  }, [
+    activeConversationId,
+    messages,
+    isLoading,
+    pinToBottom,
+    scrollToBottomIfPinned,
+  ]);
 
   const handleEmptyStateClick = () => {
     if (activeConversation && activeConversation.messages.length === 0) {
@@ -100,6 +105,9 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
     <Box
       sx={{
         flex: 1,
+        minWidth: 0,
+        width: "100%",
+        maxWidth: "100%",
         overflow: "visible",
         position: "relative",
       }}
@@ -155,7 +163,12 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
       ) : (
         <>
           {messages.map((msg, idx) => (
-            <Box key={idx} data-index={idx} data-role={msg.role}>
+            <Box
+              key={idx}
+              data-index={idx}
+              data-role={msg.role}
+              sx={{ minWidth: 0, maxWidth: "100%" }}
+            >
               <ChatMessage
                 index={idx}
                 message={msg}

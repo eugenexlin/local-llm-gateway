@@ -27,7 +27,9 @@ import RevertWarningDialog from "./RevertWarningDialog";
 import ImageAttachmentCard from "./ImageAttachmentCard";
 import DocumentArtifactCard from "./DocumentArtifactCard";
 import ToolCallCard from "./ToolCallCard";
+import ThinkingBlock from "./ThinkingBlock";
 import { exportContentAsFile } from "../../api/chatTurns";
+import { resolveRenderableBlocks } from "../../utils/messageBlocks";
 
 interface ChatMessageProps {
   message: ChatMessageItem;
@@ -45,8 +47,12 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const isUser = message.role === "user";
   const isStreamingResponse = !isUser && isStreaming;
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const thinkingRef = useRef<HTMLDivElement>(null);
-  const { chatSettings, forkConversation, switchConversation } = useChat();
+  const {
+    activeConversation,
+    chatSettings,
+    forkConversation,
+    switchConversation,
+  } = useChat();
 
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [exportAnchorEl, setExportAnchorEl] = useState<HTMLElement | null>(null);
@@ -69,12 +75,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   if (resetHighlightAction) {
     setActivateHighlight(false);
   }
-
-  useEffect(() => {
-    if (isStreaming && message.thinking && thinkingRef.current) {
-      thinkingRef.current.scrollTop = thinkingRef.current.scrollHeight;
-    }
-  }, [message.thinking, isStreaming]);
 
   useEffect(() => {
     if (!isStreaming || !message.streamStartMs) return;
@@ -166,7 +166,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             fontSize: "0.8125rem",
             lineHeight: 1.5,
             whiteSpace: "pre-wrap",
+            overflowWrap: "anywhere",
             wordBreak: "break-word",
+            maxWidth: "100%",
+            minWidth: 0,
           }}
         >
           {content}
@@ -188,6 +191,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                 my: 1,
                 position: "relative",
                 overflow: "auto",
+                maxWidth: "100%",
+                minWidth: 0,
               }}
             >
               {children}
@@ -200,7 +205,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
             if (lang) {
               return (
-                <Box>
+                <Box sx={{ minWidth: 0, maxWidth: "100%" }}>
                   <Typography
                     variant="caption"
                     sx={{
@@ -221,7 +226,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                         '"Fira Code", "Cascadia Code", "Consolas", monospace',
                       lineHeight: 1.5,
                       whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
                       wordBreak: "break-word",
+                      maxWidth: "100%",
                     }}
                   >
                     <code className={className} {...props}>
@@ -233,7 +240,16 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             }
 
             return (
-              <code className={className} {...props}>
+              <code
+                className={className}
+                style={{
+                  maxWidth: "100%",
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                  whiteSpace: "pre-wrap",
+                }}
+                {...props}
+              >
                 {children}
               </code>
             );
@@ -243,8 +259,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               variant="body2"
               sx={{
                 whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
                 wordBreak: "break-word",
                 mb: 0.5,
+                maxWidth: "100%",
               }}
             >
               {children}
@@ -253,7 +271,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           table: ({ children }) => (
             <Box
               sx={{
-                overflow: "auto",
+                overflowX: "auto",
+                maxWidth: "100%",
+                minWidth: 0,
                 my: 1,
                 border: "1px solid var(--mui-palette-divider)",
                 borderRadius: 1,
@@ -301,93 +321,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
       >
         {content}
       </ReactMarkdown>
-    );
-  };
-
-  const renderThinking = (content: string) => {
-    if (chatSettings.thinkingDisplayMode === "monospace") {
-      return (
-        <Box
-          ref={thinkingRef}
-          sx={{
-            p: 1.5,
-            fontSize: "0.8125rem",
-            color: "primary.main",
-            maxHeight: 300,
-            overflow: "auto",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
-            fontFamily: '"Fira Code", "Cascadia Code", "Consolas", monospace',
-            lineHeight: 1.5,
-          }}
-        >
-          {content}
-        </Box>
-      );
-    }
-
-    return (
-      <Box
-        ref={thinkingRef}
-        sx={{
-          p: 1.5,
-          fontSize: "0.8125rem",
-          color: "primary.main",
-          maxHeight: 300,
-          overflow: "auto",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word",
-          lineHeight: 1.5,
-        }}
-      >
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeRaw, rehypeSanitize]}
-          components={{
-            p: ({ children }) => (
-              <Typography
-                variant="body2"
-                sx={{
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  mb: 0.5,
-                }}
-              >
-                {children}
-              </Typography>
-            ),
-            code: ({ children }) => (
-              <code
-                style={{
-                  fontFamily:
-                    '"Fira Code", "Cascadia Code", "Consolas", monospace',
-                  fontSize: "inherit",
-                  backgroundColor: "rgba(139, 92, 246, 0.1)",
-                  borderRadius: 0.5,
-                  padding: 0.5,
-                }}
-              >
-                {children}
-              </code>
-            ),
-            pre: ({ children }) => (
-              <Box
-                sx={{
-                  bgcolor: "rgba(139, 92, 246, 0.08)",
-                  borderRadius: 1,
-                  p: 1.5,
-                  my: 0.5,
-                  overflow: "auto",
-                }}
-              >
-                {children}
-              </Box>
-            ),
-          }}
-        >
-          {content}
-        </ReactMarkdown>
-      </Box>
     );
   };
 
@@ -520,6 +453,14 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     );
   }
 
+  const assistantBlocks = !isUser
+    ? resolveRenderableBlocks(message, chatSettings.showThinkingBlocks)
+    : [];
+  const rawLastBlock =
+    message.blocks && message.blocks.length > 0
+      ? message.blocks[message.blocks.length - 1]
+      : null;
+
   return (
     <Box
       sx={{
@@ -527,69 +468,24 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         justifyContent: isUser ? "flex-end" : "flex-start",
         mb: 1.5,
         position: "relative",
+        minWidth: 0,
+        maxWidth: "100%",
       }}
     >
       <Box
         sx={{
           maxWidth: "100%",
-          minWidth: 40,
+          minWidth: 0,
+          width: isUser ? undefined : "100%",
           position: "relative",
         }}
       >
-        {chatSettings.showThinkingBlocks && !isUser && message.thinking && (
-          <Box
-            sx={{
-              mb: 1,
-              minWidth: "240px",
-              borderRadius: "8px",
-              bgcolor:
-                "color-mix(in oklab, var(--mui-palette-primary-dark) 16%, var(--mui-palette-background-default))",
-              overflow: "hidden",
-              border: "1px solid var(--mui-palette-primary-main)",
-            }}
-          >
-            <details open={!chatSettings.defaultThinkingCollapsed}>
-              <summary
-                style={{
-                  cursor: "pointer",
-                  fontSize: "0.8rem",
-                  color: "var(--mui-palette-primary-main)",
-                  fontWeight: 600,
-                  listStyle: "none",
-                  marginTop: "4px",
-                  marginBottom: "4px",
-                }}
-              >
-                <Box
-                  component="span"
-                  sx={{
-                    marginLeft: 2,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 0.5,
-                  }}
-                >
-                  <Box
-                    sx={{
-                      width: 8,
-                      height: 8,
-                      marginRight: 0.5,
-                      borderRadius: "100%",
-                      bgcolor: "primary.main",
-                      display: "inline-block",
-                    }}
-                  />
-                  Thinking
-                </Box>
-              </summary>
-              {renderThinking(message.thinking)}
-            </details>
-          </Box>
-        )}
         <Box
           sx={{
             py: 1,
             px: { xs: 1.5, sm: 2 },
+            minWidth: 0,
+            maxWidth: "100%",
             borderRadius: isUser
               ? { xs: "16px 16px 4px 16px", sm: "16px 16px 4px 16px" }
               : { xs: "16px 16px 16px 4px", sm: "16px 16px 16px 4px" },
@@ -607,11 +503,42 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               : {}),
           }}
         >
-          {!isUser && message.toolCalls && message.toolCalls.length > 0 && (
-            <ToolCallCard toolCalls={message.toolCalls} />
+          {isUser ? (
+            renderContent(message.content)
+          ) : (
+            assistantBlocks.map((block, blockIdx) => {
+              if (block.type === "thinking") {
+                const isActiveThinking =
+                  isStreaming &&
+                  (rawLastBlock
+                    ? rawLastBlock.id === block.id
+                    : blockIdx === assistantBlocks.length - 1);
+                return (
+                  <ThinkingBlock
+                    key={block.id}
+                    content={block.content}
+                    isStreaming={isActiveThinking}
+                    displayMode={chatSettings.thinkingDisplayMode}
+                    defaultCollapsed={chatSettings.defaultThinkingCollapsed}
+                    resetKey={`${activeConversation?.id ?? ""}-${index}-${block.id}`}
+                  />
+                );
+              }
+              if (block.type === "tool_group") {
+                return (
+                  <ToolCallCard
+                    key={block.id}
+                    toolCalls={block.toolCalls}
+                  />
+                );
+              }
+              return (
+                <Box key={block.id} sx={{ minWidth: 0, maxWidth: "100%" }}>
+                  {renderContent(block.content)}
+                </Box>
+              );
+            })
           )}
-
-          {renderContent(message.content)}
 
           {isUser && message.documents && message.documents.length > 0 && (
             <DocumentArtifactCard documents={message.documents} variant="upload" />

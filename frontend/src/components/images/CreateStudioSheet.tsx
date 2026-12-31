@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
 import {
+  Alert,
   Box,
   Button,
   Collapse,
@@ -18,12 +19,19 @@ import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import BrushIcon from "@mui/icons-material/Brush";
 import CloseIcon from "@mui/icons-material/Close";
 import InfoOutlined from "@mui/icons-material/InfoOutlined";
+import type { ImageModelCapabilities } from "../../types/metrics";
+import {
+  getModelCapabilityValidationError,
+  getRequiredCapability,
+  pickEditCapableModel,
+} from "../../utils/imageModelCapabilities";
 import type { QualityTier } from "../../utils/imageModelPresets";
 import type { FlexJobStatusResponse } from "../../types/flexTelemetry";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import AdvancedParamsSection from "./AdvancedParamsSection";
 import EditOutputSizeSection from "./EditOutputSizeSection";
 import ModeSegmentedToggle from "./ModeSegmentedToggle";
+import ModelCapabilityPills from "./ModelCapabilityPills";
 import ReferenceImagesSection from "./ReferenceImagesSection";
 import SizeSelectorControl from "./SizeSelectorControl";
 import { STUDIO_TOOLS, type EditSizeMode, type RefImageItem, type StudioToolId } from "./studioTools";
@@ -32,7 +40,12 @@ export interface CreateStudioSheetProps {
   open: boolean;
   isMobile: boolean;
   onClose: () => void;
-  imageModels: Array<{ name: string; loras?: string[] }>;
+  imageModels: Array<{
+    name: string;
+    displayName?: string;
+    loras?: string[];
+    capabilities?: ImageModelCapabilities;
+  }>;
   loras: string[];
   model: string;
   onModelChange: (model: string) => void;
@@ -68,6 +81,7 @@ export interface CreateStudioSheetProps {
   editSizeMode: EditSizeMode;
   onEditSizeModeChange: (mode: EditSizeMode) => void;
   onRemoveRef: (index: number) => void;
+  onClearRefs?: () => void;
   onUploadRefs: (files: FileList) => void;
   onPickFromGallery: () => void;
   paintedMaskDataUrl: string | null;
@@ -98,6 +112,16 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
     refImages.length === 0 ? "generate" : paintedMaskDataUrl ? "inpaint" : "edit";
   const tool = STUDIO_TOOLS[activeToolId];
   const hasRefs = refImages.length > 0;
+  const hasMask = Boolean(paintedMaskDataUrl);
+  const requiredCapability = getRequiredCapability({ hasRefs, hasMask });
+  const selectedModelObj = props.imageModels.find((m) => m.name === props.model) ?? null;
+  const capabilityError = getModelCapabilityValidationError(selectedModelObj, {
+    hasRefs,
+    hasMask,
+  });
+  const suggestedEditModel = capabilityError
+    ? pickEditCapableModel(props.imageModels, { needsInpaint: hasMask })
+    : null;
   const isEffectiveRandom = !props.advanced || props.randomize;
   const effectiveCount = isEffectiveRandom ? props.batchCount : 1;
 
@@ -204,19 +228,39 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
         />
 
         {/* Full-Width Model Selector */}
-        <FormControl fullWidth size="small">
+        <FormControl fullWidth size="small" error={Boolean(capabilityError)}>
           <InputLabel>Model</InputLabel>
           <Select
             value={props.model}
             onChange={(e) => props.onModelChange(e.target.value)}
             label="Model"
+            renderValue={(selected) => {
+              const found = props.imageModels.find((m) => m.name === selected);
+              return found?.displayName || selected;
+            }}
           >
             {props.imageModels.length === 0 ? (
               <MenuItem disabled>No image models configured</MenuItem>
             ) : (
               props.imageModels.map((m) => (
                 <MenuItem key={m.name} value={m.name}>
-                  {m.name}
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 1,
+                      width: "100%",
+                    }}
+                  >
+                    <Typography variant="body2" noWrap>
+                      {m.displayName || m.name}
+                    </Typography>
+                    <ModelCapabilityPills
+                      model={m}
+                      requiredCapability={requiredCapability}
+                    />
+                  </Box>
                 </MenuItem>
               ))
             )}
@@ -375,6 +419,39 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           />
         )}
 
+        {capabilityError && !props.generating && (
+          <Alert severity="warning" sx={{ py: 0.75, px: 1.25 }}>
+            <Typography variant="caption" sx={{ display: "block", lineHeight: 1.4 }}>
+              {capabilityError}
+            </Typography>
+            {(suggestedEditModel || props.onClearRefs) && (
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, mt: 0.75 }}>
+                {suggestedEditModel && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    onClick={() => props.onModelChange(suggestedEditModel.name)}
+                    sx={{ textTransform: "none", py: 0.15, fontSize: "0.75rem" }}
+                  >
+                    Switch to {suggestedEditModel.displayName || suggestedEditModel.name}
+                  </Button>
+                )}
+                {props.onClearRefs && (
+                  <Button
+                    size="small"
+                    color="inherit"
+                    onClick={props.onClearRefs}
+                    sx={{ textTransform: "none", py: 0.15, fontSize: "0.75rem" }}
+                  >
+                    Remove refs
+                  </Button>
+                )}
+              </Box>
+            )}
+          </Alert>
+        )}
+
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <Button
             variant="contained"
@@ -382,7 +459,12 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
             fullWidth
             size="large"
             startIcon={toolIcon}
-            disabled={!props.imageModels.length || !props.prompt.trim() || props.generating}
+            disabled={
+              !props.imageModels.length ||
+              !props.prompt.trim() ||
+              props.generating ||
+              Boolean(capabilityError)
+            }
             onClick={props.onGenerate}
             sx={{ fontWeight: 600 }}
           >

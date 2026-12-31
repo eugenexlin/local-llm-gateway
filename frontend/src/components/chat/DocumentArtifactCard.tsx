@@ -153,6 +153,8 @@ const SingleArtifactItem: React.FC<{
         overflow: "hidden",
         my: 1,
         bgcolor: "background.paper",
+        minWidth: 0,
+        maxWidth: "100%",
       }}
     >
       <Box
@@ -223,7 +225,7 @@ const SingleArtifactItem: React.FC<{
       </Box>
 
       {doc.previewText && (
-        <Collapse in={expanded}>
+        <Collapse in={expanded} unmountOnExit>
           {isHtml ? (
             <Box
               component="iframe"
@@ -245,11 +247,13 @@ const SingleArtifactItem: React.FC<{
                 m: 0,
                 p: 1.5,
                 maxHeight: 280,
+                maxWidth: "100%",
                 overflow: "auto",
                 fontSize: "0.78rem",
                 fontFamily:
                   '"Fira Code", "Cascadia Code", "Consolas", monospace',
                 whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
                 wordBreak: "break-word",
               }}
             >
@@ -276,6 +280,8 @@ const DocumentArtifactCard: React.FC<DocumentArtifactCardProps> = ({
         flexWrap: variant === "upload" ? "wrap" : "nowrap",
         gap: 0.75,
         my: 0.75,
+        minWidth: 0,
+        maxWidth: "100%",
       }}
     >
       {documents.map((doc) => (

@@ -17,6 +17,7 @@ import {
 } from "./stream-timing";
 import {
   ConversationContextMessage,
+  ConversationMessageBlock,
   ConversationMessagePayload,
   createConversation,
   rowToSummary,
@@ -407,6 +408,46 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
   ];
   const intermediateContext: ConversationContextMessage[] = [];
   const executedToolRecords: Array<Record<string, unknown>> = [];
+  const messageBlocks: ConversationMessageBlock[] = [];
+  let nextBlockSeq = 0;
+  const appendThinkingBlock = (delta: string) => {
+    if (!delta) return;
+    const last = messageBlocks[messageBlocks.length - 1];
+    if (last && last.type === "thinking") {
+      last.content += delta;
+    } else {
+      messageBlocks.push({
+        type: "thinking",
+        id: `blk-${nextBlockSeq++}`,
+        content: delta,
+      });
+    }
+  };
+  const appendTextBlock = (delta: string) => {
+    if (!delta) return;
+    const last = messageBlocks[messageBlocks.length - 1];
+    if (last && last.type === "text") {
+      last.content += delta;
+    } else {
+      messageBlocks.push({
+        type: "text",
+        id: `blk-${nextBlockSeq++}`,
+        content: delta,
+      });
+    }
+  };
+  const appendToolCallBlock = (record: Record<string, unknown>) => {
+    const last = messageBlocks[messageBlocks.length - 1];
+    if (last && last.type === "tool_group") {
+      last.toolCalls.push(record);
+    } else {
+      messageBlocks.push({
+        type: "tool_group",
+        id: `blk-${nextBlockSeq++}`,
+        toolCalls: [record],
+      });
+    }
+  };
   const createdArtifacts: DocumentArtifactSummary[] = [];
   const createdImages: CreatedImageArtifact[] = [];
 
@@ -453,8 +494,14 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
             writeSseEvent(res, "status", { stage: "streaming" });
           }
         },
-        onThinking: (delta) => writeSseEvent(res, "thinking", { delta }),
-        onToken: (delta) => writeSseEvent(res, "token", { delta }),
+        onThinking: (delta) => {
+          appendThinkingBlock(delta);
+          writeSseEvent(res, "thinking", { delta });
+        },
+        onToken: (delta) => {
+          appendTextBlock(delta);
+          writeSseEvent(res, "token", { delta });
+        },
       });
 
       // Fallback cleanly if an upstream backend rejects `tools` on round 0
@@ -469,6 +516,7 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
         )
       ) {
         sendTools = false;
+        messageBlocks.length = 0;
         const retryBody = prepareUpstreamBody(
           {
             model: upstreamModel,
@@ -492,8 +540,14 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
               writeSseEvent(res, "status", { stage: "streaming" });
             }
           },
-          onThinking: (delta) => writeSseEvent(res, "thinking", { delta }),
-          onToken: (delta) => writeSseEvent(res, "token", { delta }),
+          onThinking: (delta) => {
+            appendThinkingBlock(delta);
+            writeSseEvent(res, "thinking", { delta });
+          },
+          onToken: (delta) => {
+            appendTextBlock(delta);
+            writeSseEvent(res, "token", { delta });
+          },
         });
       }
 
@@ -580,13 +634,16 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
           },
         );
 
-        executedToolRecords.push({
+        const toolRecord = {
           id: execRecord.id,
           name: execRecord.name,
           arguments: execRecord.arguments,
+          status: execRecord.ok ? "done" : "error",
           ok: execRecord.ok,
           summary: execRecord.summary,
-        });
+        };
+        executedToolRecords.push(toolRecord);
+        appendToolCallBlock(toolRecord);
 
         writeSseEvent(res, "tool_result", {
           id: execRecord.id,
@@ -635,6 +692,10 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
             ? `Generated ${createdImages.length} image${createdImages.length === 1 ? "" : "s"}.`
             : "");
 
+    if (!totalContent && finalContent) {
+      appendTextBlock(finalContent);
+    }
+
     const promptSeconds =
       firstTokenTimeMs > 0
         ? Math.round(((firstTokenTimeMs - streamStartMs) / 1000) * 10) / 10
@@ -656,6 +717,7 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
       referencedChats: verifiedReferencedChats,
       assistantContent: finalContent,
       assistantThinking: totalThinking || undefined,
+      assistantBlocks: messageBlocks.length ? messageBlocks : undefined,
       assistantTimestamp: endTime,
       assistantAttachments: createdImages.length
         ? createdImages.map((img) => ({

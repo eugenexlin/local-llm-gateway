@@ -20,6 +20,10 @@ import { useGalleryFeed, type GallerySnackbar } from "../hooks/useGalleryFeed";
 import { useServerImageJobs } from "../hooks/useServerImageJobs";
 import { useStudioDraft } from "../hooks/useStudioDraft";
 import { resolveSteps } from "../utils/imageModelPresets";
+import {
+  getModelCapabilityValidationError,
+  pickEditCapableModel,
+} from "../utils/imageModelCapabilities";
 import { readFileAsUploadItem, triggerAssetDownload } from "../utils/studioFileUtils";
 import GalleryView from "../components/images/GalleryView";
 import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
@@ -232,9 +236,31 @@ const ImageStudio: React.FC = () => {
     setDrawerOpen(true);
   }, []);
 
+  const notifyIfModelCannotEdit = useCallback(
+    (hasMask: boolean) => {
+      const selectedModelObj = imageModels.find((m) => m.name === draft.model) ?? null;
+      const err = getModelCapabilityValidationError(selectedModelObj, {
+        hasRefs: true,
+        hasMask,
+      });
+      if (!err) return false;
+      const suggested = pickEditCapableModel(imageModels, { needsInpaint: hasMask });
+      setSnackbar({
+        message: err,
+        actionLabel: suggested
+          ? `Switch to ${suggested.displayName || suggested.name}`
+          : undefined,
+        onAction: suggested ? () => draft.setModel(suggested.name) : undefined,
+      });
+      return true;
+    },
+    [imageModels, draft],
+  );
+
   const handleUploadRefs = useCallback(
     async (files: FileList) => {
       const items = await Promise.all(Array.from(files).slice(0, 4).map(readFileAsUploadItem));
+      if (items.length === 0) return;
       draft.setRefImages((prev) => {
         const next = [...prev];
         for (const item of items) {
@@ -249,12 +275,16 @@ const ImageStudio: React.FC = () => {
         }
         return next;
       });
+      notifyIfModelCannotEdit(Boolean(draft.paintedMaskDataUrl));
     },
-    [draft],
+    [draft, notifyIfModelCannotEdit],
   );
 
   const handleGenerate = async () => {
     const hasRefs = draft.refImages.length > 0;
+    if (hasRefs && notifyIfModelCannotEdit(Boolean(draft.paintedMaskDataUrl))) {
+      return;
+    }
     const useRandomSeed = !draft.advanced || draft.randomize;
     const effectiveCount = useRandomSeed ? draft.batchCount : 1;
     const effectiveSteps = draft.advanced
@@ -536,6 +566,7 @@ const ImageStudio: React.FC = () => {
           );
           setPickerMode(false);
           setDrawerOpen(true);
+          notifyIfModelCannotEdit(Boolean(draft.paintedMaskDataUrl));
         }}
         onCancelPicker={() => {
           setPickerMode(false);
@@ -546,6 +577,7 @@ const ImageStudio: React.FC = () => {
           draft.setRefImages(selectedAssets.slice(0, 4).map(assetToRef));
           draft.setPaintedMaskDataUrl(null);
           setDrawerOpen(true);
+          notifyIfModelCannotEdit(false);
         }}
         onDownloadAssets={(list) =>
           list.forEach((a, idx) => window.setTimeout(() => triggerAssetDownload(a), idx * 140))
@@ -630,6 +662,10 @@ const ImageStudio: React.FC = () => {
           draft.setRefImages((prev) => prev.filter((_, i) => i !== idx));
           if (idx === 0) draft.setPaintedMaskDataUrl(null);
         }}
+        onClearRefs={() => {
+          draft.setRefImages([]);
+          draft.setPaintedMaskDataUrl(null);
+        }}
         onUploadRefs={(files) => void handleUploadRefs(files)}
         onPickFromGallery={() => {
           feed.setTrashTab(false);
@@ -675,6 +711,7 @@ const ImageStudio: React.FC = () => {
             draft.setRefImages([assetToRef(asset)]);
             draft.setPaintedMaskDataUrl(null);
             setDrawerOpen(true);
+            notifyIfModelCannotEdit(false);
           }}
           onReuseParams={(asset) => {
             draft.applyAssetMetadata(asset);

@@ -139,6 +139,21 @@ function decodeBase64(b64: string): Buffer | null {
   }
 }
 
+export function extractUpstreamErrorMessage(json: unknown): string | null {
+  if (!json || typeof json !== "object") return null;
+  const rec = json as Record<string, unknown>;
+  const err = rec.error;
+  if (typeof err === "string" && err.trim().length > 0) return err.trim();
+  if (err && typeof err === "object") {
+    const msg = (err as Record<string, unknown>).message;
+    if (typeof msg === "string" && msg.trim().length > 0) return msg.trim();
+  }
+  if (typeof rec.message === "string" && rec.message.trim().length > 0) {
+    return rec.message.trim();
+  }
+  return null;
+}
+
 export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
   pruneFinishedJobs();
 
@@ -233,9 +248,15 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
           if (job.cancelled || job.abortController.signal.aborted) break;
 
           if (statusCode < 200 || statusCode >= 400) {
-            throw new Error(
-              `Upstream image ${input.kind} failed (HTTP ${statusCode})`,
+            const upstreamMsg = extractUpstreamErrorMessage(json);
+            const message = upstreamMsg
+              ? `${upstreamMsg} (HTTP ${statusCode})`
+              : `Upstream image ${input.kind} failed (HTTP ${statusCode})`;
+            console.error(
+              `[ImageJob] ${job.jobId} ${input.kind} model="${input.modelName}" failed:`,
+              message,
             );
+            throw new Error(message);
           }
 
           for (const entry of json.data || []) {
@@ -311,6 +332,12 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
       } else {
         job.status = "failed";
         job.error = err instanceof Error ? err.message : String(err);
+        if (!job.error.includes("(HTTP ")) {
+          console.error(
+            `[ImageJob] ${job.jobId} ${input.kind} model="${input.modelName}" error:`,
+            job.error,
+          );
+        }
       }
     } finally {
       job.activeGatewayRequestId = null;

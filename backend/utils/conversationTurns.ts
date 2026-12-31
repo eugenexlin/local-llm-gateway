@@ -4,6 +4,7 @@ import {
   ContextContentPart,
   ConversationContextMessage,
   ConversationEvent,
+  ConversationMessageBlock,
   ConversationMessagePayload,
   ConversationSummary,
   rowToSummary,
@@ -83,6 +84,7 @@ export interface AppendTurnInput {
   referencedChats?: ConversationMessagePayload["referencedChats"];
   assistantContent: string;
   assistantThinking?: string;
+  assistantBlocks?: ConversationMessageBlock[];
   assistantTimestamp: number;
   assistantAttachments?: ConversationMessagePayload["attachments"];
   artifacts?: ConversationMessagePayload["artifacts"];
@@ -266,6 +268,7 @@ export function appendCompletedTurn(
     role: "assistant",
     content: input.assistantContent,
     ...(input.assistantThinking ? { thinking: input.assistantThinking } : {}),
+    ...(input.assistantBlocks?.length ? { blocks: input.assistantBlocks } : {}),
     timestamp: input.assistantTimestamp,
     turnId,
     ...(input.assistantAttachments?.length

@@ -1,12 +1,19 @@
 import config, { ServerConfig, ModelConfig } from '../config';
 import { getRemoteServerStatus } from '../utils/systemMetrics';
 
+export interface ImageModelCapabilities {
+  text_to_image?: boolean;
+  image_edit?: boolean;
+  inpaint?: boolean;
+}
+
 export interface ModelInfo {
   id: string;
   configuredName: string;
   contextLength: number | null;
   type?: 'chat' | 'image' | string;
   supportsVision?: boolean;
+  capabilities?: ImageModelCapabilities;
   loras?: string[];
   provider?: string;
   ownedBy?: string;
@@ -222,6 +229,16 @@ function extractSupportsVision(match: any): boolean | undefined {
   return undefined;
 }
 
+function extractImageCapabilities(match: any): ImageModelCapabilities | undefined {
+  const caps = match?.capabilities;
+  if (!caps || typeof caps !== "object") return undefined;
+  const out: ImageModelCapabilities = {};
+  if (typeof caps.text_to_image === "boolean") out.text_to_image = caps.text_to_image;
+  if (typeof caps.image_edit === "boolean") out.image_edit = caps.image_edit;
+  if (typeof caps.inpaint === "boolean") out.inpaint = caps.inpaint;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function extractModelMetadata(match: any, configuredName: string): ModelInfo {
   const upstreamId = match.id || match.name;
   const contextLength = extractContextLength(match);
@@ -230,6 +247,7 @@ export function extractModelMetadata(match: any, configuredName: string): ModelI
       ? match.type.trim()
       : undefined;
   const supportsVision = extractSupportsVision(match);
+  const capabilities = extractImageCapabilities(match);
   const loras = Array.isArray(match.loras)
     ? match.loras.filter((item: unknown): item is string => typeof item === "string")
     : undefined;
@@ -239,6 +257,7 @@ export function extractModelMetadata(match: any, configuredName: string): ModelI
     contextLength,
     ...(modelType ? { type: modelType } : {}),
     ...(supportsVision !== undefined ? { supportsVision } : {}),
+    ...(capabilities ? { capabilities } : {}),
     ...(loras ? { loras } : {}),
     provider: match.provider || undefined,
     ownedBy: match.owned_by || undefined,

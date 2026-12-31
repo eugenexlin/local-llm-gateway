@@ -50,11 +50,13 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         <Box
           sx={{
             maxWidth: isFullBleed ? "none" : 1200,
-            width: isFullBleed ? "100%" : undefined,
+            width: "100%",
+            minWidth: 0,
             mx: isFullBleed ? 0 : "auto",
             display: "flex",
             flexGrow: 1,
             flexDirection: "column",
+            boxSizing: "border-box",
           }}
           id="content-centered-wrapper"
         >

@@ -77,10 +77,28 @@ export interface ConversationSearchHit {
   matchedInTitle: boolean;
 }
 
+export type ChatMessageBlock =
+  | {
+      type: "thinking";
+      id: string;
+      content: string;
+    }
+  | {
+      type: "text";
+      id: string;
+      content: string;
+    }
+  | {
+      type: "tool_group";
+      id: string;
+      toolCalls: ToolCallItem[];
+    };
+
 export interface ChatMessageItem {
   role: "user" | "assistant" | "system";
   content: string;
   thinking?: string;
+  blocks?: ChatMessageBlock[];
   timestamp: number;
   turnId?: string;
   streamStartMs?: number;

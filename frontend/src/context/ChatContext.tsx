@@ -13,6 +13,12 @@ import { useAPIKeys } from "./APIKeyContext";
 import { LEGACY_DEFAULT_SYSTEM_PROMPT } from "../utils/constants";
 import { getItem, setItem } from "../utils/storage";
 import {
+  appendTextBlockDelta,
+  appendThinkingBlockDelta,
+  appendToolCallBlock,
+  updateToolResultInBlocks,
+} from "../utils/messageBlocks";
+import {
   compactServerConversation,
   createServerConversation,
   deleteServerConversation,
@@ -796,6 +802,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 workingMessages[lastIdx] = {
                   ...msg,
                   toolCalls: [...existing, toolCall],
+                  blocks: appendToolCallBlock(msg.blocks, toolCall),
                 };
                 const snap = [...workingMessages];
                 setConversations((prev) =>
@@ -822,6 +829,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 workingMessages[lastIdx] = {
                   ...msg,
                   toolCalls: updatedTools,
+                  blocks: updateToolResultInBlocks(msg.blocks, result),
                 };
                 const snap = [...workingMessages];
                 setConversations((prev) =>
@@ -890,6 +898,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 workingMessages[lastIdx] = {
                   ...msg,
                   thinking: nextThinking,
+                  blocks: appendThinkingBlockDelta(msg.blocks, delta),
                   completionTokens: Math.max(
                     0,
                     Math.round((msg.content.length + nextThinking.length) / 4),
@@ -910,6 +919,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 workingMessages[lastIdx] = {
                   ...msg,
                   content: nextContent,
+                  blocks: appendTextBlockDelta(msg.blocks, delta),
                   completionTokens: Math.max(
                     0,
                     Math.round(
@@ -937,7 +947,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                   workingMessages[lastIdx - 1] = payload.userMessage;
                 }
                 if (payload.assistantMessage) {
-                  workingMessages[lastIdx] = payload.assistantMessage;
+                  const streamedBlocks = workingMessages[lastIdx]?.blocks;
+                  workingMessages[lastIdx] = {
+                    ...payload.assistantMessage,
+                    ...(payload.assistantMessage.blocks?.length
+                      ? {}
+                      : streamedBlocks?.length
+                        ? { blocks: streamedBlocks }
+                        : {}),
+                  };
                 }
                 if (payload.usage) {
                   setLastUsage(payload.usage);

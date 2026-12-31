@@ -21,10 +21,28 @@ export type FeedEventType =
   | "metrics"
   | "system";
 
+export type ConversationMessageBlock =
+  | {
+      type: "thinking";
+      id: string;
+      content: string;
+    }
+  | {
+      type: "text";
+      id: string;
+      content: string;
+    }
+  | {
+      type: "tool_group";
+      id: string;
+      toolCalls: Array<Record<string, unknown>>;
+    };
+
 export interface ConversationMessagePayload {
   role: "user" | "assistant" | "system";
   content: string;
   thinking?: string;
+  blocks?: ConversationMessageBlock[];
   timestamp: number;
   turnId?: string;
   streamStartMs?: number;
@@ -215,6 +233,7 @@ function eventsToMessages(
         role: p.role || (ev.type as "user" | "assistant" | "system"),
         content: typeof p.content === "string" ? p.content : "",
         ...(typeof p.thinking === "string" ? { thinking: p.thinking } : {}),
+        ...(Array.isArray(p.blocks) ? { blocks: p.blocks } : {}),
         timestamp: typeof p.timestamp === "number" ? p.timestamp : ev.createdAt,
         ...(turnId ? { turnId } : {}),
         ...(typeof p.streamStartMs === "number"

@@ -20,14 +20,20 @@ import ContentCutIcon from "@mui/icons-material/ContentCut";
 import ReplayIcon from "@mui/icons-material/Replay";
 import type { GalleryAsset } from "../../hooks/useImageApi";
 import type { FlexJobStatusResponse } from "../../types/flexTelemetry";
+import type { ImageModelCapabilities } from "../../types/metrics";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
+import ModelCapabilityPills from "./ModelCapabilityPills";
 import type { PhotoEditorTool } from "./PhotoEditorToolbar";
 
 export interface FooterControlsProps {
   isMobile: boolean;
   activeTool: PhotoEditorTool;
   resultAsset: GalleryAsset | null;
-  imageModels: Array<{ name: string; displayName?: string }>;
+  imageModels: Array<{
+    name: string;
+    displayName?: string;
+    capabilities?: ImageModelCapabilities;
+  }>;
   model: string;
   prompt: string;
   includeShadows: boolean;
@@ -295,10 +301,27 @@ export const PhotoEditorFooterControls: React.FC<FooterControlsProps> = ({
               onChange={(e) => onModelChange(e.target.value)}
               disabled={running || imageModels.length === 0}
               sx={{ fontSize: "0.8rem" }}
+              renderValue={(selected) => {
+                const found = imageModels.find((m) => m.name === selected);
+                return found?.displayName || selected;
+              }}
             >
               {imageModels.map((m) => (
                 <MenuItem key={m.name} value={m.name}>
-                  {m.displayName || m.name}
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 1,
+                      width: "100%",
+                    }}
+                  >
+                    <Typography variant="body2" noWrap>
+                      {m.displayName || m.name}
+                    </Typography>
+                    <ModelCapabilityPills model={m} requiredCapability="INP" />
+                  </Box>
                 </MenuItem>
               ))}
             </Select>

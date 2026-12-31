@@ -95,6 +95,8 @@ export const ChatLayout = () => {
         display: "flex",
         flexDirection: "column",
         justifyContent: "center",
+        minWidth: 0,
+        width: "100%",
       }}
     >
       {/* Archived conversation banner */}
@@ -162,6 +164,8 @@ export const ChatLayout = () => {
           display: "flex",
           flexDirection: "column",
           justifyContent: "center",
+          minWidth: 0,
+          width: "100%",
         }}
       >
         {/* padding for input box overlap */}
@@ -177,6 +181,8 @@ export const ChatLayout = () => {
             display: "flex",
             flexDirection: "row",
             justifyContent: "center",
+            minWidth: 0,
+            width: "100%",
           }}
         >
           {/* main chat window */}

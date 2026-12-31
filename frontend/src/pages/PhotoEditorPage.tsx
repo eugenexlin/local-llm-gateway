@@ -12,6 +12,11 @@ import {
 } from "../hooks/usePhotoEditorSelection";
 import { useServerImageJobs } from "../hooks/useServerImageJobs";
 import { resolveSteps } from "../utils/imageModelPresets";
+import {
+  modelSupportsInpaint,
+  pickEditCapableModel,
+  type CapableImageModel,
+} from "../utils/imageModelCapabilities";
 import BeforeAfterCompare from "../components/images/BeforeAfterCompare";
 import PhotoEditorCanvasStage, {
   EDITOR_ZOOM_MAX,
@@ -28,12 +33,8 @@ import {
   type PhotoEditorTool,
 } from "../components/images/PhotoEditorToolbar";
 
-function pickPreferredEditorModel(models: Array<{ name: string }>): string {
-  const klein4b = models.find((m) => /flux\.?2.*klein.*4b/i.test(m.name));
-  if (klein4b) return klein4b.name;
-  const anyKlein = models.find((m) => /flux\.?2.*klein|klein/i.test(m.name));
-  if (anyKlein) return anyKlein.name;
-  return models[0]?.name || "";
+function pickPreferredEditorModel(models: CapableImageModel[]): string {
+  return pickEditCapableModel(models, { needsInpaint: true })?.name || models[0]?.name || "";
 }
 
 const PhotoEditorPage: React.FC = () => {
@@ -233,6 +234,9 @@ const PhotoEditorPage: React.FC = () => {
 
   const handleSubmitEdit = async () => {
     if (!asset) return;
+    const chosenModel = model || pickPreferredEditorModel(imageModels);
+    const chosenModelObj = imageModels.find((m) => m.name === chosenModel) ?? null;
+    if (!modelSupportsInpaint(chosenModelObj)) return;
     const blob = await canvas.exportMaskBlob();
     if (!blob) return;
     const maskDataUrl = await new Promise<string>((resolve) => {
@@ -246,7 +250,6 @@ const PhotoEditorPage: React.FC = () => {
     setResultAsset(null);
 
     const isErase = activeTool === "erase";
-    const chosenModel = model || pickPreferredEditorModel(imageModels);
     const job = await serverJobs.startJob({
       kind: "edit",
       model: chosenModel,
@@ -296,6 +299,11 @@ const PhotoEditorPage: React.FC = () => {
   }
 
   const busy = serverJobs.generating || selection.cutoutRunning || selection.autoSubjectLoading;
+  const selectedModelObj = imageModels.find((m) => m.name === model) ?? null;
+  const modelInpaintError =
+    selectedModelObj && !modelSupportsInpaint(selectedModelObj)
+      ? `"${selectedModelObj.displayName || selectedModelObj.name}" is text-to-image only and does not support inpainting. Select an edit-capable model.`
+      : null;
   const submitDisabledReason =
     activeTool === "cutout"
       ? busy
@@ -309,13 +317,15 @@ const PhotoEditorPage: React.FC = () => {
         ? "Edit is currently running..."
         : imageModels.length === 0
           ? "No image model is configured on any connected server."
-          : activeTool === "erase" && !capabilities.magicEraser.available
-            ? capabilities.magicEraser.reason || "Magic Eraser is not available on connected servers."
-            : !hasStrokes
-              ? "Select or paint the target area on the photo first."
-              : activeTool === "replace" && !prompt.trim()
-                ? "Describe what should replace the selected area."
-                : null;
+          : modelInpaintError
+            ? modelInpaintError
+            : activeTool === "erase" && !capabilities.magicEraser.available
+              ? capabilities.magicEraser.reason || "Magic Eraser is not available on connected servers."
+              : !hasStrokes
+                ? "Select or paint the target area on the photo first."
+                : activeTool === "replace" && !prompt.trim()
+                  ? "Describe what should replace the selected area."
+                  : null;
 
   const cropStitchWarning =
     capabilities.hasImageModel && !capabilities.inpaintCropStitch.available
@@ -469,7 +479,7 @@ const PhotoEditorPage: React.FC = () => {
             needsHotSwap={flex.needsHotSwap}
             denoiseEtaSec={flex.denoiseEtaSec}
             denoiseSecPerStep={flex.denoiseSecPerStep}
-            error={selection.selectionError || serverJobs.jobError || api.error}
+            error={(activeTool !== "cutout" ? modelInpaintError : null) || selection.selectionError || serverJobs.jobError || api.error}
             onModelChange={setModel}
             onPromptChange={setPrompt}
             onIncludeShadowsChange={setIncludeShadows}

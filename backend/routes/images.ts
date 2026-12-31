@@ -10,6 +10,7 @@ import { requireAuth, SessionRequest } from "../middleware/auth";
 import { mintGatewayRequestId } from "../utils/requestRegistry";
 import {
   cancelImageJobForUser,
+  extractUpstreamErrorMessage,
   listImageJobsForUser,
   startImageJob,
   type InpaintMode,
@@ -712,8 +713,13 @@ router.post(
       );
 
       if (statusCode < 200 || statusCode >= 400) {
+        const upstreamMsg = extractUpstreamErrorMessage(json);
+        console.error(
+          `[Images] /generations model="${resolved.modelName}" failed (HTTP ${statusCode}):`,
+          upstreamMsg || JSON.stringify(json),
+        );
         return res.status(statusCode).json({
-          error: "Upstream image generation failed",
+          error: upstreamMsg || "Upstream image generation failed",
           detail: json,
         });
       }
@@ -934,8 +940,13 @@ router.post(
       );
 
       if (statusCode < 200 || statusCode >= 400) {
+        const upstreamMsg = extractUpstreamErrorMessage(json);
+        console.error(
+          `[Images] /edits model="${resolved.modelName}" failed (HTTP ${statusCode}):`,
+          upstreamMsg || JSON.stringify(json),
+        );
         return res.status(statusCode).json({
-          error: "Upstream image edit failed",
+          error: upstreamMsg || "Upstream image edit failed",
           detail: json,
         });
       }

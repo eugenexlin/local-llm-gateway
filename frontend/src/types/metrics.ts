@@ -114,11 +114,18 @@ export interface InsightsConfig {
 }
 
 // Server config types
+export interface ImageModelCapabilities {
+  text_to_image?: boolean;
+  image_edit?: boolean;
+  inpaint?: boolean;
+}
+
 export interface ModelConfig {
   name: string;
   displayName?: string;
   url: string;
   type?: 'chat' | 'image' | string;
+  capabilities?: ImageModelCapabilities;
   loras?: string[];
   contextLength?: number | null;
   provider?: string;
@@ -138,6 +145,7 @@ export interface ModelHealthInfo {
   healthy: boolean;
   error?: string;
   type?: 'chat' | 'image' | string;
+  capabilities?: ImageModelCapabilities;
   loras?: string[];
   contextLength?: number | null;
   provider?: string;
