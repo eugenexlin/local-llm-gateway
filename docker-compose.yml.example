@@ -23,6 +23,8 @@ services:
       - SUPPRESS_CONSOLE=${SUPPRESS_CONSOLE}
       - FLEX_DATASETS_DIR=${FLEX_DATASETS_DIR:-/app/abliterate-workspaces}
       - FLEX_DATASETS_HOST_DIR=${FLEX_DATASETS_HOST_DIR:-}
+      - SANDBOX_URL=http://sandbox-manager:4100
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-local-sandbox-internal-token}
       - PATH=/opt/rocm/bin:${PATH}
       - LD_LIBRARY_PATH=/opt/rocm/lib:${LD_LIBRARY_PATH}
     devices:
@@ -41,8 +43,38 @@ services:
       - /dev/dri:/dev/dri:ro
     cap_add:
       - SYS_ADMIN
+    depends_on:
+      - sandbox-manager
     networks:
       - llm-network
+      - sandbox-net
+
+  # Builds the locked-down ephemeral worker image automatically during `docker compose up --build`
+  sandbox-worker:
+    image: local-llm-gateway-sandbox:latest
+    build:
+      context: ./sandbox/worker
+    command: ["true"]
+    restart: "no"
+
+  # Internal-only manager sidecar that spawns ephemeral --network=none worker containers
+  sandbox-manager:
+    build:
+      context: ./sandbox/manager
+    container_name: llm-sandbox-manager
+    restart: always
+    depends_on:
+      - sandbox-worker
+    environment:
+      - PORT=4100
+      - SANDBOX_IMAGE=local-llm-gateway-sandbox:latest
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-local-sandbox-internal-token}
+      - SANDBOX_MAX_CONCURRENT=${SANDBOX_MAX_CONCURRENT:-2}
+      - SANDBOX_MAX_QUEUE=${SANDBOX_MAX_QUEUE:-16}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandbox-net
 
   proxy:
     build:
@@ -62,3 +94,6 @@ services:
 networks:
   llm-network:
     driver: bridge
+  sandbox-net:
+    driver: bridge
+    internal: true

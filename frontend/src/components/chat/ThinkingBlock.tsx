@@ -1,5 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Typography } from "@mui/material";
+import { Box, IconButton, Tooltip, Typography } from "@mui/material";
+import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import CheckIcon from "@mui/icons-material/Check";
+import DownloadIcon from "@mui/icons-material/Download";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
@@ -30,6 +33,33 @@ const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
 
   const prevResetKeyRef = useRef<string | number>(resetKey);
   const [isOpen, setIsOpen] = useState<boolean>(!defaultCollapsed);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyThinking = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDownloadThinking = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "thinking.md";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
 
   useEffect(() => {
     setIsOpen(!defaultCollapsed);
@@ -80,6 +110,10 @@ const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             listStyle: "none",
             marginTop: "4px",
             marginBottom: "4px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingRight: "8px",
           }}
         >
           <Box
@@ -102,6 +136,35 @@ const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
               }}
             />
             Thinking
+          </Box>
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}
+          >
+            <Tooltip title={copied ? "Copied" : "Copy thinking"}>
+              <IconButton
+                size="small"
+                onClick={handleCopyThinking}
+                sx={{ p: 0.25, color: "primary.main" }}
+                aria-label="Copy thinking"
+              >
+                {copied ? (
+                  <CheckIcon sx={{ fontSize: 14 }} />
+                ) : (
+                  <ContentCopyIcon sx={{ fontSize: 14 }} />
+                )}
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Download thinking (.md)">
+              <IconButton
+                size="small"
+                onClick={handleDownloadThinking}
+                sx={{ p: 0.25, color: "primary.main" }}
+                aria-label="Download thinking"
+              >
+                <DownloadIcon sx={{ fontSize: 14 }} />
+              </IconButton>
+            </Tooltip>
           </Box>
         </summary>
         <Box

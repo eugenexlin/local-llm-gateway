@@ -2,6 +2,11 @@ import * as crypto from "crypto";
 import * as database from "../database";
 import { deleteMediaAssetsForConversation } from "./mediaStore";
 import { deleteDocumentsForConversation } from "./documentStore";
+import {
+  copyScratchWorkspace,
+  deleteScratchWorkspace,
+  touchScratchWorkspace,
+} from "./scratchStore";
 import { sliceEventsAndContext } from "./conversationTurns";
 import {
   reindexConversationFts,
@@ -561,6 +566,9 @@ export function updateConversation(
   ) {
     reindexConversationFts(id, userId);
   }
+  if (patch.archived === false) {
+    touchScratchWorkspace(userId, id);
+  }
   const updated = db
     .prepare(`SELECT * FROM conversations WHERE id = ? AND user_id = ?`)
     .get(id, userId);
@@ -669,6 +677,7 @@ export function forkConversation(
       profileId: source.conversation.profileId,
       customInstructions: source.conversation.customInstructions,
     });
+    copyScratchWorkspace(userId, sourceId, emptyFork.id);
     return getConversation(userId, emptyFork.id);
   }
 
@@ -734,6 +743,7 @@ export function forkConversation(
   });
   tx();
   reindexConversationFts(created.id, userId);
+  copyScratchWorkspace(userId, sourceId, created.id);
 
   return getConversation(userId, created.id);
 }
@@ -820,6 +830,7 @@ export function deleteConversationPermanently(
 
   const deletedMediaCount = deleteMediaAssetsForConversation(id, userId);
   deleteDocumentsForConversation(id, userId);
+  deleteScratchWorkspace(userId, id);
   removeConversationFromFts(id);
   const res = db
     .prepare(`DELETE FROM conversations WHERE id = ? AND user_id = ?`)

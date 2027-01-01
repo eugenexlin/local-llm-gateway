@@ -21,6 +21,16 @@ import {
   generateImageTool,
   listCapabilitiesTool,
 } from "./localActionTools";
+import {
+  publishWorkspaceFileTool,
+  publishWorkspaceImageTool,
+  workspaceEditTool,
+  workspaceListTool,
+  workspaceReadTool,
+  workspaceRunTool,
+  workspaceWriteTool,
+} from "./workspaceTools";
+import { isSandboxExecutionEnabled } from "../sandboxClient";
 
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024; // 2 MB text deliverable ceiling
 
@@ -34,22 +44,23 @@ const ARTIFACT_FORMAT_META: Record<
   csv: { format: "csv", mimeType: "text/csv; charset=utf-8", ext: ".csv" },
   json: { format: "json", mimeType: "application/json; charset=utf-8", ext: ".json" },
   html: { format: "html", mimeType: "text/html; charset=utf-8", ext: ".html" },
+  svg: { format: "svg", mimeType: "image/svg+xml; charset=utf-8", ext: ".svg" },
 };
 
 export const createArtifactTool: ToolDefinition = {
   name: "create_artifact",
   description:
-    "Create a downloadable document artifact (Markdown, plain text, CSV, JSON, or HTML) saved to this conversation. Users can download it directly or convert it to DOCX, PDF, or XLSX from the UI.",
+    "Create a downloadable document artifact (Markdown, plain text, CSV, JSON, HTML, or SVG) saved to this conversation. Users can download it directly or convert it to DOCX, PDF, or XLSX from the UI.",
   parameters: {
     type: "object",
     properties: {
       filename: {
         type: "string",
-        description: "Filename with extension, e.g. 'quarterly-summary.md' or 'budget.csv'.",
+        description: "Filename with extension, e.g. 'quarterly-summary.md', 'budget.csv', or 'chart.svg'.",
       },
       format: {
         type: "string",
-        enum: ["md", "txt", "csv", "json", "html"],
+        enum: ["md", "txt", "csv", "json", "html", "svg"],
         description: "Format of the authored content.",
       },
       content: {
@@ -296,5 +307,14 @@ export function buildDefaultHarnessToolRegistry(): ToolRegistry {
   registry.register(listCapabilitiesTool);
   registry.register(generateImageTool);
   registry.register(editImageTool);
+  registry.register(workspaceListTool);
+  registry.register(workspaceReadTool);
+  registry.register(workspaceWriteTool);
+  registry.register(workspaceEditTool);
+  if (isSandboxExecutionEnabled()) {
+    registry.register(workspaceRunTool);
+    registry.register(publishWorkspaceImageTool);
+  }
+  registry.register(publishWorkspaceFileTool);
   return registry;
 }

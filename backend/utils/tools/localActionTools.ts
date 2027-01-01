@@ -4,6 +4,7 @@ import https from "https";
 import { getServers, selectModel } from "../../config";
 import database from "../../database";
 import { getModelInfo } from "../serverHealth";
+import { checkSandboxHealth } from "../sandboxClient";
 import { getMediaAssetForUser, saveMediaAsset } from "../mediaStore";
 import {
   markRequestFinished,
@@ -123,7 +124,7 @@ export const listCapabilitiesTool: ToolDefinition = {
     type: "object",
     properties: {},
   },
-  execute() {
+  async execute() {
     const info = getModelInfo();
     const chatModels: Array<Record<string, unknown>> = [];
     const imageModels: Array<Record<string, unknown>> = [];
@@ -154,10 +155,17 @@ export const listCapabilitiesTool: ToolDefinition = {
       }
     }
 
+    const sandbox = await checkSandboxHealth(1000);
+    const sandboxNote = sandbox.healthy
+      ? "sandbox ready"
+      : sandbox.configured
+        ? `sandbox ${sandbox.status}`
+        : "sandbox off";
+
     return {
       ok: true,
-      summary: `${chatModels.length} chat model${chatModels.length === 1 ? "" : "s"}, ${imageModels.length} image model${imageModels.length === 1 ? "" : "s"}`,
-      data: { chatModels, imageModels },
+      summary: `${chatModels.length} chat model${chatModels.length === 1 ? "" : "s"}, ${imageModels.length} image model${imageModels.length === 1 ? "" : "s"}, ${sandboxNote}`,
+      data: { chatModels, imageModels, sandbox },
     };
   },
 };

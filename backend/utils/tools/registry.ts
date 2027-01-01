@@ -28,6 +28,8 @@ export interface ToolExecutionResult {
   ok: boolean;
   summary: string;
   data: unknown;
+  /** Optional bounded structured output shown in UI tool call details (e.g. stdout/stderr). */
+  output?: Record<string, unknown>;
 }
 
 export interface ToolDefinition {
@@ -56,6 +58,7 @@ export interface ExecutedToolCallRecord {
   ok: boolean;
   summary: string;
   resultText: string;
+  output?: Record<string, unknown>;
 }
 
 export class ToolRegistry {
@@ -151,6 +154,7 @@ export class ToolRegistry {
         ok: result.ok,
         summary: result.summary,
         resultText: serialized,
+        ...(result.output ? { output: result.output } : {}),
       };
     } catch (err: any) {
       const msg = err?.message || `Tool "${name}" failed`;

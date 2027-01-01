@@ -1,0 +1,32 @@
+# Lightweight local-dev Compose file: runs ONLY the sandbox worker build +
+# sandbox-manager sidecar on 127.0.0.1:4100 so you can keep running
+# `npm run dev:backend` and `npm run dev:frontend` natively with instant HMR.
+#
+# Usage:
+#   npm run dev:sandbox
+#   (and set SANDBOX_URL=http://127.0.0.1:4100 in backend/.env)
+
+services:
+  sandbox-worker:
+    image: local-llm-gateway-sandbox:latest
+    build:
+      context: ./sandbox/worker
+    command: ["true"]
+    restart: "no"
+
+  sandbox-manager:
+    build:
+      context: ./sandbox/manager
+    container_name: llm-sandbox-manager-dev
+    depends_on:
+      - sandbox-worker
+    environment:
+      - PORT=4100
+      - SANDBOX_IMAGE=local-llm-gateway-sandbox:latest
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-local-dev-sandbox-token}
+      - SANDBOX_MAX_CONCURRENT=${SANDBOX_MAX_CONCURRENT:-2}
+      - SANDBOX_MAX_QUEUE=${SANDBOX_MAX_QUEUE:-16}
+    ports:
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

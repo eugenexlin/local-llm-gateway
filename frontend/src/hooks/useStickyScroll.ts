@@ -23,6 +23,8 @@ export interface UseStickyScrollOptions {
   initialPinned?: boolean;
   /** Optional listener invoked on every scroll event of the container. */
   onScroll?: (el: HTMLElement) => void;
+  /** Optional listener invoked only when `isPinned` transitions true <-> false. */
+  onPinChange?: (pinned: boolean) => void;
 }
 
 export interface UseStickyScrollResult {
@@ -136,6 +138,7 @@ export function useStickyScroll(
     repinThresholdPx = DEFAULT_STICKY_SCROLL_CONFIG.repinThresholdPx,
     initialPinned = true,
     onScroll,
+    onPinChange,
   } = options;
 
   const configRef = useRef<StickyScrollConfig>({
@@ -153,6 +156,9 @@ export function useStickyScroll(
   const onScrollRef = useRef(onScroll);
   onScrollRef.current = onScroll;
 
+  const onPinChangeRef = useRef(onPinChange);
+  onPinChangeRef.current = onPinChange;
+
   const stateRef = useRef<StickyScrollState>(
     createStickyScrollState(initialPinned),
   );
@@ -162,8 +168,12 @@ export function useStickyScroll(
   const isDraggingScrollbarRef = useRef<boolean>(false);
 
   const commitState = useCallback((next: StickyScrollState) => {
+    const prevPinned = stateRef.current.isPinned;
     stateRef.current = next;
     isPinnedRef.current = next.isPinned;
+    if (next.isPinned !== prevPinned) {
+      onPinChangeRef.current?.(next.isPinned);
+    }
   }, []);
 
   const resolveElement = useCallback((): HTMLElement | null => {

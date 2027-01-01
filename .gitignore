@@ -65,8 +65,16 @@ coverage/
 *.sqlite-shm
 *.sqlite-wal
 
-# image data files
-/backend/data/media/
+# Runtime data directories (SQLite DB, media, uploaded/generated documents, conversation scratch)
+/backend/data/
+/media/
+/documents/
+/scratch/
+/.flex_cache/
+
+# Python bytecode (sandbox worker & helper scripts)
+__pycache__/
+*.py[cod]
 
 # ARA abliteration workspaces (datasets, markers, sweep journals)
 /abliterate-workspaces/

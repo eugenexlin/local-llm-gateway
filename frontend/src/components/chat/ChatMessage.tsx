@@ -21,6 +21,7 @@ import ChatDots from "./ChatDots";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import DownloadIcon from "@mui/icons-material/Download";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
+import ReplayIcon from "@mui/icons-material/Replay";
 import CallSplitIcon from "@mui/icons-material/CallSplit";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import RevertWarningDialog from "./RevertWarningDialog";
@@ -28,12 +29,14 @@ import ImageAttachmentCard from "./ImageAttachmentCard";
 import DocumentArtifactCard from "./DocumentArtifactCard";
 import ToolCallCard from "./ToolCallCard";
 import ThinkingBlock from "./ThinkingBlock";
+import CodeBlock from "./CodeBlock";
 import { exportContentAsFile } from "../../api/chatTurns";
 import { resolveRenderableBlocks } from "../../utils/messageBlocks";
 
 interface ChatMessageProps {
   message: ChatMessageItem;
   isStreaming: boolean;
+  isLastAssistant?: boolean;
   index: number;
   isHighlighted?: boolean;
 }
@@ -41,6 +44,7 @@ interface ChatMessageProps {
 const ChatMessage: React.FC<ChatMessageProps> = ({
   message,
   isStreaming,
+  isLastAssistant = false,
   index,
   isHighlighted,
 }) => {
@@ -50,7 +54,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const {
     activeConversation,
     chatSettings,
+    isLoading,
     forkConversation,
+    regenerateLastResponse,
     switchConversation,
   } = useChat();
 
@@ -118,6 +124,11 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     forkConversation(index);
   };
 
+  const handleRegenerateClick = () => {
+    handleCloseMenu();
+    void regenerateLastResponse();
+  };
+
   const handleExportMessage = async (
     format: "docx" | "pdf" | "xlsx" | "md" | "txt",
   ) => {
@@ -182,78 +193,57 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeRaw, rehypeSanitize]}
         components={{
-          pre: ({ children }) => (
-            <Box
-              sx={{
-                bgcolor: "color-mix(in oklab, currentColor 20%, transparent);",
-                borderRadius: 1,
-                p: 1.5,
-                my: 1,
-                position: "relative",
-                overflow: "auto",
-                maxWidth: "100%",
-                minWidth: 0,
-              }}
-            >
-              {children}
-            </Box>
-          ),
-          code: ({ className, children, ...props }) => {
-            const match = /language-(\w+)/.exec(className || "");
-            const lang = match ? match[1] : "";
-            const text = String(children).replace(/\n$/, "");
-
-            if (lang) {
+          pre: ({ children }) => {
+            const extractText = (node: React.ReactNode): string => {
+              if (typeof node === "string" || typeof node === "number") {
+                return String(node);
+              }
+              if (Array.isArray(node)) {
+                return node.map(extractText).join("");
+              }
+              if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+                return extractText(node.props.children);
+              }
+              return "";
+            };
+            const child = React.Children.toArray(children)[0];
+            if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(child)) {
+              const match = /language-([\w-]+)/.exec(child.props.className || "");
+              const lang = match ? match[1] : "";
+              const text = extractText(child.props.children).replace(/\n$/, "");
               return (
-                <Box sx={{ minWidth: 0, maxWidth: "100%" }}>
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      position: "absolute",
-                      top: 4,
-                      right: 8,
-                      textTransform: "uppercase",
-                    }}
-                  >
-                    {lang}
-                  </Typography>
-                  <Box
-                    component="pre"
-                    sx={{
-                      m: 0,
-                      fontSize: "0.8125rem",
-                      fontFamily:
-                        '"Fira Code", "Cascadia Code", "Consolas", monospace',
-                      lineHeight: 1.5,
-                      whiteSpace: "pre-wrap",
-                      overflowWrap: "anywhere",
-                      wordBreak: "break-word",
-                      maxWidth: "100%",
-                    }}
-                  >
-                    <code className={className} {...props}>
-                      {text}
-                    </code>
-                  </Box>
-                </Box>
+                <CodeBlock
+                  code={text}
+                  language={lang}
+                  isStreaming={isStreamingResponse}
+                />
               );
             }
-
             return (
-              <code
-                className={className}
-                style={{
-                  maxWidth: "100%",
-                  overflowWrap: "anywhere",
-                  wordBreak: "break-word",
-                  whiteSpace: "pre-wrap",
-                }}
-                {...props}
-              >
-                {children}
-              </code>
+              <CodeBlock
+                code={extractText(children).replace(/\n$/, "")}
+                isStreaming={isStreamingResponse}
+              />
             );
           },
+          code: ({ className, children, ...props }) => (
+            <code
+              className={className}
+              style={{
+                display: "inline",
+                padding: "1px 5px",
+                fontSize: "0.85em",
+                borderRadius: 4,
+                maxWidth: "100%",
+                overflowWrap: "anywhere",
+                wordBreak: "break-word",
+                whiteSpace: "pre-wrap",
+              }}
+              {...props}
+            >
+              {children}
+            </code>
+          ),
           p: ({ children }) => (
             <Typography
               variant="body2"
@@ -370,6 +360,20 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           <ContentCopyIcon fontSize="inherit" />
         </IconButton>
       </Tooltip>
+      {!isUser && isLastAssistant && !isLoading && (
+        <Tooltip title="Regenerate response">
+          <IconButton
+            size="small"
+            onClick={handleRegenerateClick}
+            sx={{
+              color: subMenuBarColor,
+              "&:hover": { bgcolor: "rgba(0,0,0,0.04)" },
+            }}
+          >
+            <ReplayIcon fontSize="inherit" />
+          </IconButton>
+        </Tooltip>
+      )}
       {!isUser && (
         <Tooltip title="Fork">
           <IconButton
@@ -752,6 +756,12 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           <ContentCopyIcon fontSize="small" sx={{ mr: 1 }} />
           Copy
         </MenuItem>
+        {!isUser && isLastAssistant && !isLoading && (
+          <MenuItem onClick={handleRegenerateClick}>
+            <ReplayIcon fontSize="small" sx={{ mr: 1 }} />
+            Regenerate
+          </MenuItem>
+        )}
         {!isUser && (
           <MenuItem onClick={handleForkClick}>
             <CallSplitIcon fontSize="small" sx={{ mr: 1 }} />

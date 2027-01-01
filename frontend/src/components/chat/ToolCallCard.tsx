@@ -109,7 +109,7 @@ const SingleToolCall: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
               color="text.secondary"
               sx={{
                 display: "block",
-                mb: hasArgs ? 0.5 : 0,
+                mb: hasArgs || tool.output ? 0.5 : 0,
                 whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
                 wordBreak: "break-word",
@@ -123,6 +123,7 @@ const SingleToolCall: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
               component="pre"
               sx={{
                 m: 0,
+                mb: tool.output ? 0.75 : 0,
                 p: 1,
                 borderRadius: 1,
                 bgcolor: "action.hover",
@@ -138,6 +139,127 @@ const SingleToolCall: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
               }}
             >
               {JSON.stringify(tool.arguments, null, 2)}
+            </Box>
+          )}
+          {tool.output && (
+            <Box
+              sx={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 0.5,
+                minWidth: 0,
+                maxWidth: "100%",
+              }}
+            >
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexWrap: "wrap" }}>
+                {tool.output.exitCode !== undefined && (
+                  <Chip
+                    label={
+                      tool.output.timedOut
+                        ? `Timed out (exit ${tool.output.exitCode})`
+                        : `exit ${tool.output.exitCode}`
+                    }
+                    size="small"
+                    color={tool.output.exitCode === 0 && !tool.output.timedOut ? "success" : "error"}
+                    variant="outlined"
+                    sx={{ height: 18, fontSize: "0.625rem" }}
+                  />
+                )}
+                {tool.output.writtenFiles &&
+                  tool.output.writtenFiles.map((file) => (
+                    <Chip
+                      key={file}
+                      label={`wrote: ${file}`}
+                      size="small"
+                      variant="outlined"
+                      sx={{
+                        height: 18,
+                        fontSize: "0.625rem",
+                        fontFamily:
+                          '"Fira Code", "Cascadia Code", "Consolas", monospace',
+                      }}
+                    />
+                  ))}
+              </Box>
+              {tool.output.stdout && (
+                <Box sx={{ minWidth: 0, maxWidth: "100%" }}>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ fontSize: "0.65rem", fontWeight: 600 }}
+                  >
+                    stdout
+                  </Typography>
+                  <Box
+                    component="pre"
+                    sx={{
+                      m: 0,
+                      mt: 0.25,
+                      p: 1,
+                      borderRadius: 1,
+                      bgcolor: "action.hover",
+                      fontSize: "0.72rem",
+                      fontFamily:
+                        '"Fira Code", "Cascadia Code", "Consolas", monospace',
+                      overflow: "auto",
+                      maxHeight: 180,
+                      maxWidth: "100%",
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {tool.output.stdout}
+                  </Box>
+                </Box>
+              )}
+              {tool.output.stderr && (
+                <Box sx={{ minWidth: 0, maxWidth: "100%" }}>
+                  <Typography
+                    variant="caption"
+                    color="error.main"
+                    sx={{ fontSize: "0.65rem", fontWeight: 600 }}
+                  >
+                    stderr
+                  </Typography>
+                  <Box
+                    component="pre"
+                    sx={{
+                      m: 0,
+                      mt: 0.25,
+                      p: 1,
+                      borderRadius: 1,
+                      bgcolor: "rgba(239, 68, 68, 0.08)",
+                      border: "1px solid rgba(239, 68, 68, 0.25)",
+                      color: "error.main",
+                      fontSize: "0.72rem",
+                      fontFamily:
+                        '"Fira Code", "Cascadia Code", "Consolas", monospace',
+                      overflow: "auto",
+                      maxHeight: 140,
+                      maxWidth: "100%",
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {tool.output.stderr}
+                  </Box>
+                </Box>
+              )}
+              {tool.output.warnings && tool.output.warnings.length > 0 && (
+                <Typography
+                  variant="caption"
+                  color="warning.main"
+                  sx={{
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {tool.output.warnings.join("\n")}
+                </Typography>
+              )}
             </Box>
           )}
         </Box>

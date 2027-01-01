@@ -1,15 +1,19 @@
-import { Alert, Box, Button, IconButton, Tooltip } from "@mui/material";
+import { Alert, Box, Button, IconButton, Menu, MenuItem, Tooltip } from "@mui/material";
 import ChatMessageList from "../chat/ChatMessageList";
 import ChatSetupModal from "../chat/ChatSetupModal";
 import ChatInput from "../chat/ChatInput";
+import QuickSearchDialog from "../chat/QuickSearchDialog";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import { useChat } from "../../context/ChatContext";
 import { useFlexJobStatus } from "../../hooks/useFlexJobStatus";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { sharedGlassStyle } from "../../utils/styles";
+import { exportConversationToFile } from "../../utils/chatExport";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import UnarchiveIcon from "@mui/icons-material/Unarchive";
+import SearchIcon from "@mui/icons-material/Search";
+import DownloadIcon from "@mui/icons-material/Download";
 
 export const ChatLayout = () => {
   const {
@@ -27,6 +31,21 @@ export const ChatLayout = () => {
     unarchiveConversation,
   } = useChat();
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [exportMenuAnchor, setExportMenuAnchor] = useState<HTMLElement | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setQuickSearchOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const flexJobStatus = useFlexJobStatus({
     modelName: chatSettings.selectedModel,
@@ -155,7 +174,51 @@ export const ChatLayout = () => {
                 <KeyboardArrowUpIcon fontSize="small" />
               </IconButton>
             </Tooltip>
+            <Tooltip title="Quick Search Chats (Ctrl+K)">
+              <IconButton
+                sx={{ width: 40, height: 40 }}
+                onClick={() => setQuickSearchOpen(true)}
+              >
+                <SearchIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            {activeConversation && (
+              <Tooltip title="Export Conversation">
+                <IconButton
+                  sx={{ width: 40, height: 40 }}
+                  onClick={(e) => setExportMenuAnchor(e.currentTarget)}
+                >
+                  <DownloadIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
           </Box>
+          <Menu
+            anchorEl={exportMenuAnchor}
+            open={Boolean(exportMenuAnchor)}
+            onClose={() => setExportMenuAnchor(null)}
+          >
+            <MenuItem
+              onClick={() => {
+                if (activeConversation) {
+                  exportConversationToFile(activeConversation, "md");
+                }
+                setExportMenuAnchor(null);
+              }}
+            >
+              Export Chat as Markdown (.md)
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                if (activeConversation) {
+                  exportConversationToFile(activeConversation, "json");
+                }
+                setExportMenuAnchor(null);
+              }}
+            >
+              Export Chat as JSON (.json)
+            </MenuItem>
+          </Menu>
         </Box>
       )}
       <Box
@@ -220,6 +283,10 @@ export const ChatLayout = () => {
         cancelling={flexJobStatus.cancelling}
       />
       <ChatInput scrollToUserMessage={scrollToUserMessage} />
+      <QuickSearchDialog
+        open={quickSearchOpen}
+        onClose={() => setQuickSearchOpen(false)}
+      />
     </Box>
   );
 };

@@ -7,6 +7,7 @@ import { requireAuth, SessionRequest } from '../middleware/auth';
 import { mintGatewayRequestId } from '../utils/requestRegistry';
 import { listHarnessProfiles } from '../utils/systemPrompts';
 import { runChatTurn } from '../utils/chatTurnRunner';
+import { checkSandboxHealth } from '../utils/sandboxClient';
 
 const router = express.Router();
 
@@ -14,6 +15,13 @@ const router = express.Router();
 router.get('/profiles', requireAuth, (_req: SessionRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ profiles: listHarnessProfiles() });
+});
+
+// Live sandbox sidecar status for Settings UI
+router.get('/sandbox-status', requireAuth, async (_req: SessionRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const status = await checkSandboxHealth();
+  return res.json(status);
 });
 
 // Server-managed harness turn endpoint (typed SSE + append-only persistence)

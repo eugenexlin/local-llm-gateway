@@ -6,6 +6,8 @@
   "scripts": {
     "dev:backend": "cd backend && npm run dev",
     "dev:frontend": "cd frontend && npm run dev",
+    "dev:sandbox": "docker compose -f docker-compose.sandbox-dev.yml up --build",
+    "test:sandbox": "node scripts/test-sandbox-security.mjs",
     "install:all": "cd backend && npm install && cd ../frontend && npm install",
     "kill": "node kill-servers.js"
   },

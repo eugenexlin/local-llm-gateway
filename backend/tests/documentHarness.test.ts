@@ -309,6 +309,15 @@ describe("Phase 3: Document Ingestion, Deterministic Export & Bounded Tool Loop"
                 choices: [
                   {
                     delta: {
+                      reasoning_content: "Let me search and export.",
+                    },
+                  },
+                ],
+              },
+              {
+                choices: [
+                  {
+                    delta: {
                       tool_calls: [
                         {
                           index: 0,
@@ -524,7 +533,19 @@ describe("Phase 3: Document Ingestion, Deterministic Export & Bounded Tool Loop"
         "list_capabilities",
         "generate_image",
         "edit_image",
+        "workspace_list",
+        "workspace_read",
+        "workspace_write",
+        "workspace_edit",
+        "publish_workspace_file",
       ]);
+      const assistantToolRoundMsg = requestLog[1].messages.find(
+        (m: any) => m.role === "assistant" && Array.isArray(m.tool_calls),
+      );
+      expect(assistantToolRoundMsg?.reasoning_content).toBe(
+        "Let me search and export.",
+      );
+
       const toolMsgs = requestLog[1].messages.filter((m: any) => m.role === "tool");
       expect(toolMsgs).toHaveLength(2);
       expect(toolMsgs[0].content).toContain("Launch Q4");
@@ -538,13 +559,21 @@ describe("Phase 3: Document Ingestion, Deterministic Export & Bounded Tool Loop"
       expect(artEvents).toHaveLength(1);
       expect(artEvents[0].data.artifact.filename).toBe("summary-table.csv");
 
-      // Verify persisted conversation state
+      // Verify persisted conversation state (reasoning cleared from persisted context for future turns)
       const saved = getConversation("user-1", conv.id)!;
       expect(saved.messages).toHaveLength(2);
       expect(saved.messages[0].documents?.[0].filename).toBe("plan.txt");
       expect(saved.messages[1].toolCalls).toHaveLength(2);
       expect(saved.messages[1].artifacts?.[0].filename).toBe("summary-table.csv");
       expect(saved.context.some((c) => c.role === "tool")).toBe(true);
+      expect(
+        saved.context.some((c: any) => Boolean(c.reasoning_content)),
+      ).toBe(false);
+      expect(
+        saved.context.some(
+          (c) => typeof c.content === "string" && c.content.includes("<think>"),
+        ),
+      ).toBe(false);
     });
 
     it("falls back cleanly without tools when upstream rejects tool calling", async () => {

@@ -26,6 +26,7 @@ import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
 import { purgeExpiredMediaAssets } from './utils/mediaStore';
+import { purgeExpiredScratchWorkspaces } from './utils/scratchStore';
 import { backfillMissingConversationFts } from './utils/conversationSearch';
 import { ensureDefaultWorkspace } from './utils/abliterateDataset';
 
@@ -234,11 +235,15 @@ try {
   startStatsHistoryCollector();
   startRemoteStatsPolling();
 
-  // Purge expired media assets (7-day soft-delete cleanup): once on boot, hourly thereafter
+  // Purge expired media assets (7-day soft-delete cleanup) and expired scratch workspaces: once on boot, hourly thereafter
   const PURGE_INTERVAL_MS = 3_600_000; // 1 hour
   const PURGE_AGE_MS = 7 * 86_400_000; // 7 days
   try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ }
-  setInterval(() => { try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ } }, PURGE_INTERVAL_MS);
+  try { purgeExpiredScratchWorkspaces(); } catch { /* non-fatal */ }
+  setInterval(() => {
+    try { purgeExpiredMediaAssets(PURGE_AGE_MS); } catch { /* non-fatal */ }
+    try { purgeExpiredScratchWorkspaces(); } catch { /* non-fatal */ }
+  }, PURGE_INTERVAL_MS);
 
   if (!config.agentMode) {
     try { ensureDefaultWorkspace(); } catch { /* non-fatal */ }

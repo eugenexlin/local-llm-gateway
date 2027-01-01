@@ -15,6 +15,7 @@ export type DocumentFormat =
   | "docx"
   | "xlsx"
   | "html"
+  | "svg"
   | "code";
 
 export interface DocumentArtifactRecord {

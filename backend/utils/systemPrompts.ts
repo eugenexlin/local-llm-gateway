@@ -1,3 +1,5 @@
+import { isSandboxExecutionEnabled } from "./sandboxClient";
+
 export type HarnessProfileId =
   | "default"
   | "document_analysis"
@@ -107,9 +109,15 @@ export function buildInitialSystemPrompt(options: {
   recentDigests?: RecentConversationDigestHint[];
 }): string {
   const profile = getHarnessProfile(options.profileId);
+  const sandboxEnabled = isSandboxExecutionEnabled();
+  const workspaceGuidance = sandboxEnabled
+    ? "You also have a private, ephemeral server-side scratch workspace for this conversation (workspace_list, workspace_read, workspace_write, workspace_edit, workspace_run, publish_workspace_file). Uploaded files are available read-only under uploads/. The user cannot see or open files in this workspace—never tell the user to open workspace paths; always publish finished deliverables via publish_workspace_file (or create_artifact) or present results directly in your reply. You may store working scripts, intermediate files, or your own NOTES.md/AGENTS.md in the workspace across turns and compactions, and prefer workspace_run (isolated Python 3) over mental arithmetic or manual table/CSV processing whenever deterministic computation improves accuracy."
+    : "You also have a private, ephemeral server-side scratch workspace for this conversation (workspace_list, workspace_read, workspace_write, workspace_edit, publish_workspace_file). Uploaded files are available read-only under uploads/. The user cannot see or open files in this workspace—never tell the user to open workspace paths; always publish finished deliverables via publish_workspace_file (or create_artifact) or present results directly in your reply. You may store intermediate drafts, working notes, or your own NOTES.md/AGENTS.md in the workspace across turns and compactions.";
+
   const sections: string[] = [
     profile.systemPrompt,
-    "When the user asks for a standalone deliverable file (report, table, CSV, JSON, Markdown, or HTML) use the create_artifact tool. When a large attached document appears as a manifest, use search_document or read_document_section to inspect it. When the user refers to earlier or archived conversations in this gateway, use search_conversations and read_conversation_excerpt to look them up transparently. Only call memory_save when the user explicitly asks you to remember a durable preference, fact, project note, or decision (and use memory_list or memory_forget when asked to review or remove saved memories).",
+    "When the user asks for a standalone deliverable file (report, table, CSV, JSON, Markdown, or HTML) use the create_artifact or publish_workspace_file tool. When a large attached document appears as a manifest, use search_document or read_document_section to inspect it. When the user refers to earlier or archived conversations in this gateway, use search_conversations and read_conversation_excerpt to look them up transparently. Only call memory_save when the user explicitly asks you to remember a durable preference, fact, project note, or decision (and use memory_list or memory_forget when asked to review or remove saved memories).",
+    workspaceGuidance,
   ];
 
   const custom = options.customInstructions?.trim();

@@ -38,6 +38,7 @@ import {
   ThinkTagStreamSplitter,
 } from "./upstreamStreamClient";
 import { buildDefaultHarnessToolRegistry } from "./tools/documentTools";
+import { touchScratchWorkspace } from "./scratchStore";
 import { CreatedImageArtifact, ToolRegistry } from "./tools/registry";
 import {
   compactConversationContext,
@@ -46,7 +47,10 @@ import {
 
 export { ThinkTagStreamSplitter };
 
-const MAX_TOOL_ROUNDS = 5;
+const MAX_TOOL_ROUNDS = Math.min(
+  20,
+  Math.max(1, parseInt(process.env.HARNESS_MAX_TOOL_ROUNDS || "10", 10) || 10),
+);
 
 export interface RunChatTurnParams {
   userId: string;
@@ -401,6 +405,7 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
   const registry = params.toolRegistry ?? buildDefaultHarnessToolRegistry();
   const openAiTools = registry.toOpenAiTools();
   let sendTools = openAiTools.length > 0;
+  touchScratchWorkspace(userId, conversationId);
 
   const timingState = createStreamTimingState(streamStartMs);
   const workingUpstreamMessages: Array<Record<string, unknown>> = [
@@ -579,7 +584,9 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
         break;
       }
 
-      // Append assistant tool_calls turn to working context
+      // Append assistant tool_calls turn to working context.
+      // Pass reasoning_content back only on live in-turn tool sub-rounds (interleaved thinking
+      // + KV prefix hit); omit it from persisted intermediateContext so future user turns stay lean.
       const assistantToolMsg: ConversationContextMessage = {
         role: "assistant",
         content: roundResult.content || null,
@@ -589,6 +596,9 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
       workingUpstreamMessages.push({
         role: "assistant",
         content: roundResult.content || null,
+        ...(roundResult.thinking
+          ? { reasoning_content: roundResult.thinking }
+          : {}),
         tool_calls: roundResult.toolCalls,
       });
 
@@ -641,6 +651,7 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
           status: execRecord.ok ? "done" : "error",
           ok: execRecord.ok,
           summary: execRecord.summary,
+          ...(execRecord.output ? { output: execRecord.output } : {}),
         };
         executedToolRecords.push(toolRecord);
         appendToolCallBlock(toolRecord);
@@ -650,6 +661,7 @@ export async function runChatTurn(params: RunChatTurnParams): Promise<void> {
           name: execRecord.name,
           ok: execRecord.ok,
           summary: execRecord.summary,
+          ...(execRecord.output ? { output: execRecord.output } : {}),
         });
 
         const toolMsg: ConversationContextMessage = {

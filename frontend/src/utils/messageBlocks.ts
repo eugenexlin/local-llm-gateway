@@ -61,7 +61,12 @@ export function appendToolCallBlock(
 
 export function updateToolResultInBlocks(
   blocks: ChatMessageBlock[] | undefined,
-  result: { id: string; ok: boolean; summary: string },
+  result: {
+    id: string;
+    ok: boolean;
+    summary: string;
+    output?: ToolCallItem["output"];
+  },
 ): ChatMessageBlock[] | undefined {
   if (!blocks || blocks.length === 0) return blocks;
   let changed = false;
@@ -76,6 +81,7 @@ export function updateToolResultInBlocks(
         status: (result.ok ? "done" : "error") as "done" | "error",
         ok: result.ok,
         summary: result.summary,
+        ...(result.output ? { output: result.output } : {}),
       };
     });
     if (!groupChanged) return block;

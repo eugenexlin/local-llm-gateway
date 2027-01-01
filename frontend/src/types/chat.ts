@@ -52,6 +52,15 @@ export interface DocumentArtifactSummary {
   previewText?: string;
 }
 
+export interface ToolCallOutput {
+  exitCode?: number;
+  timedOut?: boolean;
+  stdout?: string;
+  stderr?: string;
+  writtenFiles?: string[];
+  warnings?: string[];
+}
+
 export interface ToolCallItem {
   id: string;
   name: string;
@@ -59,6 +68,19 @@ export interface ToolCallItem {
   status?: "running" | "done" | "error";
   ok?: boolean;
   summary?: string;
+  output?: ToolCallOutput;
+}
+
+export interface SandboxHealthStatus {
+  configured: boolean;
+  healthy: boolean;
+  status: "ok" | "not_configured" | "unreachable" | "worker_image_missing" | "error";
+  image?: string;
+  active?: number;
+  queued?: number;
+  maxConcurrent?: number;
+  maxQueue?: number;
+  error?: string;
 }
 
 export interface ReferencedConversationSummary {
@@ -187,8 +209,6 @@ export interface ChatContextType {
   selectedKeyId: string;
   inputContent: string;
   setInputContent: (content: string) => void;
-  includeReasoningInContext: boolean;
-  setIncludeReasoningInContext: (b: boolean) => void;
   chatSettings: ChatSettings;
   setChatSettings: (settings: Partial<ChatSettings>) => void;
   availableModels: ModelOption[];
@@ -230,6 +250,7 @@ export interface ChatContextType {
     name?: string;
   }>;
   revertToMessage: (index: number) => void;
+  regenerateLastResponse: () => Promise<void>;
   forkConversation: (index: number) => string;
   createConversation: () => void;
   switchConversation: (id: string) => void;

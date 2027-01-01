@@ -1,9 +1,11 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
   DialogActions,
   Button,
+  Chip,
+  IconButton,
   Switch,
   FormControlLabel,
   Typography,
@@ -12,6 +14,7 @@ import {
   Tabs,
   Tab,
   TextField,
+  Tooltip,
   FormControl,
   Select,
   MenuItem,
@@ -19,8 +22,11 @@ import {
   DialogTitle,
   DialogContentText,
 } from "@mui/material";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { useChat } from "../../context/ChatContext";
 import { useThemeContext } from "../../context/ThemeContext";
+import { fetchSandboxStatus } from "../../api/chatTurns";
+import type { SandboxHealthStatus } from "../../types/chat";
 import ApiKeyDropdown from "../ui/ApiKeyDropdown";
 import { halfFadeColor } from "../../utils/styles";
 import DashboardSettings from "./DashboardSettings";
@@ -39,8 +45,6 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
     chatSettings,
     setChatSettings,
     availableProfiles,
-    includeReasoningInContext,
-    setIncludeReasoningInContext,
     switchConversation,
   } = useChat();
 
@@ -52,7 +56,27 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
 
   const [activeTab, setActiveTab] = useState(0);
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxHealthStatus | null>(
+    null,
+  );
+  const [sandboxChecking, setSandboxChecking] = useState(false);
   const [aborting, setAborting] = useState(false);
+
+  const refreshSandboxStatus = useCallback(async () => {
+    setSandboxChecking(true);
+    try {
+      const status = await fetchSandboxStatus();
+      setSandboxStatus(status);
+    } finally {
+      setSandboxChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && activeTab === 0) {
+      void refreshSandboxStatus();
+    }
+  }, [open, activeTab, refreshSandboxStatus]);
   const [showAbortConfirm, setShowAbortConfirm] = useState(false);
   const [abortResult, setAbortResult] = useState<{ success: boolean; count: number } | null>(null);
 
@@ -172,32 +196,6 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
                   onClose();
                 }}
               />
-            </Box>
-
-            <Divider sx={{ my: 2 }} />
-
-            {/* Reasoning toggle */}
-            <Box sx={{ mb: 3 }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={includeReasoningInContext ?? false}
-                    onChange={(e) =>
-                      setIncludeReasoningInContext?.(e.target.checked)
-                    }
-                    size="small"
-                  />
-                }
-                label="Send reasoning to model"
-                sx={{ mb: 1 }}
-              />
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ ml: 3.5 }}
-              >
-                Include thinking steps in subsequent messages
-              </Typography>
             </Box>
 
             <Divider sx={{ my: 2 }} />
@@ -450,6 +448,78 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose }) => {
                   {selectedProfile.description}
                 </Typography>
               )}
+            </Box>
+
+            <Divider sx={{ my: 2 }} />
+
+            {/* Sandbox execution health indicator */}
+            <Box sx={{ mb: 2 }}>
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 1,
+                  mb: 0.5,
+                }}
+              >
+                <Typography
+                  variant="caption"
+                  sx={{
+                    color: halfFadeColor,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: 0.05,
+                  }}
+                >
+                  Python Execution Sandbox
+                </Typography>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={
+                      sandboxStatus?.healthy
+                        ? "success"
+                        : sandboxStatus?.configured
+                          ? "warning"
+                          : "default"
+                    }
+                    label={
+                      sandboxChecking && !sandboxStatus
+                        ? "Checking..."
+                        : sandboxStatus?.healthy
+                          ? `Ready (${sandboxStatus.active ?? 0}/${sandboxStatus.maxConcurrent ?? 2} active)`
+                          : sandboxStatus?.status === "worker_image_missing"
+                            ? "Worker image missing"
+                            : sandboxStatus?.configured
+                              ? "Unreachable"
+                              : "Not configured"
+                    }
+                    sx={{ height: 22, fontSize: "0.7rem" }}
+                  />
+                  <Tooltip title="Refresh sandbox status">
+                    <span>
+                      <IconButton
+                        size="small"
+                        disabled={sandboxChecking}
+                        onClick={() => void refreshSandboxStatus()}
+                        sx={{ p: 0.35 }}
+                      >
+                        <RefreshIcon sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                </Box>
+              </Box>
+              <Typography variant="body2" color="text.secondary">
+                {sandboxStatus?.healthy
+                  ? "Ephemeral network-isolated Python containers are active for workspace_run."
+                  : sandboxStatus?.configured
+                    ? sandboxStatus.error ||
+                      "Sandbox sidecar is configured but not responding. Start it via Docker Compose."
+                    : "Private conversation scratch files are active; set SANDBOX_URL to enable isolated Python execution."}
+              </Typography>
             </Box>
 
             <Divider sx={{ my: 2 }} />

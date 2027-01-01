@@ -3,6 +3,7 @@ import type {
   ConversationSearchHit,
   DocumentArtifactSummary,
   HarnessProfile,
+  SandboxHealthStatus,
   ServerConversationSummary,
   TokenUsage,
   ToolCallItem,
@@ -20,7 +21,6 @@ export interface ChatTurnRequest {
   message: string;
   profileId?: string;
   customInstructions?: string | null;
-  includeReasoningInContext?: boolean;
   includeMemories?: boolean;
   includeRecentMemory?: boolean;
   attachments?: ChatMessageItem["attachments"];
@@ -44,6 +44,7 @@ export interface ChatTurnCallbacks {
     name: string;
     ok: boolean;
     summary: string;
+    output?: ToolCallItem["output"];
   }) => void;
   onArtifact?: (payload: { artifact: DocumentArtifactSummary }) => void;
   onImageArtifact?: (payload: {
@@ -82,6 +83,31 @@ export async function fetchChatProfiles(): Promise<HarnessProfile[]> {
   if (!res.ok) return [];
   const data = (await res.json()) as { profiles?: HarnessProfile[] };
   return Array.isArray(data.profiles) ? data.profiles : [];
+}
+
+export async function fetchSandboxStatus(): Promise<SandboxHealthStatus> {
+  try {
+    const res = await fetch("/api/chat/sandbox-status", {
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return {
+        configured: false,
+        healthy: false,
+        status: "error",
+        error: `HTTP ${res.status}`,
+      };
+    }
+    return (await res.json()) as SandboxHealthStatus;
+  } catch (err: any) {
+    return {
+      configured: false,
+      healthy: false,
+      status: "unreachable",
+      error: err?.message || "Failed to reach gateway",
+    };
+  }
 }
 
 export async function listServerConversations(): Promise<

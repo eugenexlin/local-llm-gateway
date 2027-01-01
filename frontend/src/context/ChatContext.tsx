@@ -62,7 +62,6 @@ export type {
 const STORAGE_CONVERSATIONS_KEY = "llm_conversations";
 const STORAGE_MIGRATED_KEY = "llm_conversations_migrated_v1";
 const STORAGE_ACTIVE_KEY_KEY = "llm_active_conversation_id";
-const STORAGE_REASONING_KEY = "llm_include_reasoning_in_context";
 const STORAGE_SETTINGS_KEY = "llm_chat_settings";
 
 const ChatContext = createContext<ChatContextType | null>(null);
@@ -197,15 +196,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   conversationsRef.current = conversations;
 
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
-  const [includeReasoningInContext, setIncludeReasoningInContextState] =
-    useState<boolean>(() => {
-      try {
-        if (!userId) return false;
-        return getItem(userId, STORAGE_REASONING_KEY) === "true";
-      } catch {
-        return false;
-      }
-    });
 
   const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
   const [availableProfiles, setAvailableProfiles] = useState<HarnessProfile[]>(
@@ -374,26 +364,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (userId) {
       try {
-        setItem(
-          userId,
-          STORAGE_REASONING_KEY,
-          String(includeReasoningInContext),
-        );
-      } catch {}
-    }
-  }, [includeReasoningInContext, userId]);
-
-  useEffect(() => {
-    if (userId) {
-      try {
         setItem(userId, STORAGE_SETTINGS_KEY, JSON.stringify(chatSettings));
       } catch {}
     }
   }, [chatSettings, userId]);
-
-  const setIncludeReasoningInContext = useCallback((val: boolean) => {
-    setIncludeReasoningInContextState(val);
-  }, []);
 
   const setChatSettings = useCallback((partial: Partial<ChatSettings>) => {
     setChatSettingsState((prev) => ({ ...prev, ...partial }));
@@ -427,17 +401,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     let totalChars = 0;
     for (const msg of messages) {
       totalChars += msg.content.length;
-      if (includeReasoningInContext && msg.thinking) {
-        totalChars += msg.thinking.length;
-      }
     }
     return Math.max(0, Math.round(totalChars / 4));
-  }, [
-    activeConversation,
-    messages,
-    includeReasoningInContext,
-    streamingConversationId,
-  ]);
+  }, [activeConversation, messages, streamingConversationId]);
 
   const createConversation = useCallback(() => {
     createServerConversation({
@@ -781,7 +747,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             customInstructions:
               existingConv.customInstructions ??
               (chatSettings.customInstructions.trim() || null),
-            includeReasoningInContext,
             includeMemories: chatSettings.includeMemories,
             includeRecentMemory: chatSettings.includeRecentMemory,
             attachments,
@@ -823,6 +788,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                           | "error",
                         ok: result.ok,
                         summary: result.summary,
+                        ...(result.output ? { output: result.output } : {}),
                       }
                     : tc,
                 );
@@ -1049,9 +1015,65 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       chatSettings.customInstructions,
       chatSettings.includeMemories,
       chatSettings.includeRecentMemory,
-      includeReasoningInContext,
     ],
   );
+
+  const regenerateLastResponse = useCallback(async () => {
+    const convId = activeConversationId;
+    const conv = conversationsRef.current[convId];
+    if (!conv || isLoading || !selectedKeyId) return;
+
+    let lastUserIdx = -1;
+    for (let i = conv.messages.length - 1; i >= 0; i--) {
+      if (conv.messages[i]?.role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx === -1) return;
+
+    const lastUser = conv.messages[lastUserIdx];
+    const keptLocal = conv.messages.slice(0, lastUserIdx);
+
+    setConversations((prev) => {
+      const target = prev[convId];
+      if (!target) return prev;
+      const updated = {
+        ...prev,
+        [convId]: { ...target, messages: keptLocal },
+      };
+      conversationsRef.current = updated;
+      return updated;
+    });
+
+    try {
+      const detail = await revertServerConversation(convId, lastUserIdx);
+      if (detail) {
+        setConversations((prev) => {
+          const updated = {
+            ...prev,
+            [convId]: {
+              ...summaryToConversation(detail.conversation, prev[convId]),
+              messages: detail.messages || keptLocal,
+              messagesLoaded: true,
+            },
+          };
+          conversationsRef.current = updated;
+          return updated;
+        });
+      }
+    } catch (err) {
+      console.error("Failed to revert before regenerating:", err);
+      return;
+    }
+
+    await sendMessage(
+      lastUser.content,
+      lastUser.attachments,
+      lastUser.documents,
+      lastUser.referencedChats,
+    );
+  }, [activeConversationId, isLoading, selectedKeyId, sendMessage]);
 
   const compactActiveConversation = useCallback(async () => {
     const targetId = activeConversationId;
@@ -1300,8 +1322,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         apiKeyLoading,
         selectedKeyId,
         setSelectedApiKeyId,
-        includeReasoningInContext,
-        setIncludeReasoningInContext,
         chatSettings,
         setChatSettings,
         availableModels,
@@ -1309,6 +1329,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         inputContent,
         setInputContent,
         revertToMessage,
+        regenerateLastResponse,
         forkConversation,
         sendMessage,
         uploadDocumentToConversation,

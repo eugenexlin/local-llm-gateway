@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Box,
   Button,
   Chip,
+  CircularProgress,
   Collapse,
   IconButton,
   Menu,
@@ -16,8 +17,11 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import CodeIcon from "@mui/icons-material/Code";
+import VisibilityIcon from "@mui/icons-material/Visibility";
 import type { DocumentArtifactSummary } from "../../types/chat";
 import { formatTokenCount } from "../../utils/format";
+import InlineSvgPreview from "./InlineSvgPreview";
 
 interface DocumentArtifactCardProps {
   documents: DocumentArtifactSummary[];
@@ -45,6 +49,9 @@ const SingleArtifactItem: React.FC<{
   variant: "upload" | "artifact";
 }> = ({ doc, variant }) => {
   const [expanded, setExpanded] = useState(variant === "artifact");
+  const [showSource, setShowSource] = useState(false);
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [loadingFullText, setLoadingFullText] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -52,6 +59,40 @@ const SingleArtifactItem: React.FC<{
   const pageCount =
     typeof doc.metadata?.pageCount === "number" ? doc.metadata.pageCount : null;
   const isHtml = doc.format === "html";
+  const isSvg = doc.format === "svg";
+
+  // `doc.previewText` is truncated (1200-4000 chars) by the server summary API.
+  // For SVG and HTML artifacts, fetch the full untruncated file from `downloadUrl`
+  // so large charts/pages render completely instead of cutting off mid-markup.
+  const previewLooksTruncated = Boolean(
+    (isSvg || isHtml) &&
+      doc.downloadUrl &&
+      (!doc.previewText ||
+        doc.sizeBytes > doc.previewText.length ||
+        (isSvg && !/<\/svg>\s*$/i.test(doc.previewText.trim()))),
+  );
+
+  useEffect(() => {
+    if (!expanded || !previewLooksTruncated || fullText !== null) return;
+    let cancelled = false;
+    setLoadingFullText(true);
+    fetch(doc.downloadUrl, { credentials: "include", cache: "no-store" })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((text) => {
+        if (!cancelled) setFullText(text);
+      })
+      .catch(() => {
+        // fall back to previewText
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFullText(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, previewLooksTruncated, fullText, doc.downloadUrl]);
+
+  const effectiveText = fullText ?? doc.previewText ?? "";
 
   const triggerDownload = (formatKey: string) => {
     const sep = doc.downloadUrl.includes("?") ? "&" : "?";
@@ -69,9 +110,9 @@ const SingleArtifactItem: React.FC<{
   };
 
   const handleCopy = async () => {
-    if (!doc.previewText) return;
+    if (!effectiveText) return;
     try {
-      await navigator.clipboard.writeText(doc.previewText);
+      await navigator.clipboard.writeText(effectiveText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -179,6 +220,21 @@ const SingleArtifactItem: React.FC<{
             {doc.filename} · {doc.format.toUpperCase()} · {formatBytes(doc.sizeBytes)}
           </Typography>
         </Box>
+        {(isHtml || isSvg) && doc.previewText && (
+          <Tooltip title={showSource ? "Show preview" : "Show source"}>
+            <IconButton
+              size="small"
+              onClick={() => setShowSource((v) => !v)}
+              aria-label={showSource ? "Show preview" : "Show source"}
+            >
+              {showSource ? (
+                <VisibilityIcon fontSize="small" />
+              ) : (
+                <CodeIcon fontSize="small" />
+              )}
+            </IconButton>
+          </Tooltip>
+        )}
         {doc.previewText && (
           <Tooltip title={copied ? "Copied" : "Copy content"}>
             <IconButton size="small" onClick={handleCopy}>
@@ -224,14 +280,20 @@ const SingleArtifactItem: React.FC<{
         )}
       </Box>
 
-      {doc.previewText && (
+      {(effectiveText || loadingFullText) && (
         <Collapse in={expanded} unmountOnExit>
-          {isHtml ? (
+          {loadingFullText && previewLooksTruncated && !fullText ? (
+            <Box sx={{ p: 3, display: "flex", justifyContent: "center" }}>
+              <CircularProgress size={22} />
+            </Box>
+          ) : isSvg && !showSource ? (
+            <InlineSvgPreview svgMarkup={effectiveText} />
+          ) : isHtml && !showSource ? (
             <Box
               component="iframe"
               title={doc.filename}
               sandbox="allow-scripts"
-              srcDoc={doc.previewText}
+              srcDoc={effectiveText}
               sx={{
                 width: "100%",
                 height: 280,
@@ -257,7 +319,7 @@ const SingleArtifactItem: React.FC<{
                 wordBreak: "break-word",
               }}
             >
-              {doc.previewText}
+              {effectiveText}
             </Box>
           )}
         </Collapse>

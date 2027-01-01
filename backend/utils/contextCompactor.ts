@@ -8,6 +8,7 @@ import {
   rowToSummary,
 } from "./conversationStore";
 import { parseContextJson } from "./conversationTurns";
+import { listScratchFiles } from "./scratchStore";
 
 export const DEFAULT_UNKNOWN_CONTEXT_LENGTH =
   Math.max(4096, parseInt(process.env.DEFAULT_CONTEXT_LENGTH || "32768", 10) || 32768);
@@ -309,7 +310,19 @@ export function compactConversationContext(
     };
   }
 
-  const digestText = summarizeDroppedBlocks(middleBlocks);
+  let digestText = summarizeDroppedBlocks(middleBlocks);
+  const scratchFiles = listScratchFiles(userId, conversationId);
+  if (scratchFiles.length > 0) {
+    const fileList = scratchFiles
+      .slice(0, 25)
+      .map((f) => `${f.path} (${f.sizeBytes} B)`)
+      .join(", ");
+    const overflow =
+      scratchFiles.length > 25
+        ? ` (+${scratchFiles.length - 25} more)`
+        : "";
+    digestText += `\nActive private workspace files on disk (survive compaction; inspect with workspace_read): ${fileList}${overflow}`;
+  }
   const compactedSummaryPair: ConversationContextMessage[] = [
     { role: "user", content: digestText },
     {
