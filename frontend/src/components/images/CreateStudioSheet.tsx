@@ -29,6 +29,7 @@ import {
 } from "../../utils/imageModelCapabilities";
 import type { QualityTier } from "../../utils/imageModelPresets";
 import type { FlexJobStatusResponse } from "../../types/flexTelemetry";
+import type { RuntimeEstimate } from "../../utils/runtimeEstimator";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import AdvancedParamsSection from "./AdvancedParamsSection";
 import EditOutputSizeSection from "./EditOutputSizeSection";
@@ -55,6 +56,8 @@ export interface CreateStudioSheetProps {
   onPickVideoKeyframeFromGallery: (target: "start" | "end") => void;
   onGenerateVideo: () => void;
   onCancelVideo: () => void;
+  imageEstimate?: RuntimeEstimate | null;
+  videoEstimate?: RuntimeEstimate | null;
   imageModels: Array<{
     name: string;
     displayName?: string;
@@ -318,6 +321,7 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
             form={props.videoForm}
             onChange={props.onVideoFormChange}
             videoModels={props.videoModels}
+            isMobile={isMobile}
             advanced={props.advanced}
             onAdvancedChange={props.onAdvancedChange}
             disabled={anyGenerating}
@@ -572,6 +576,40 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
               </Box>
             )}
           </Alert>
+        )}
+
+        {!anyGenerating && (isVideoTab ? props.videoEstimate : props.imageEstimate) && (
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
+              px: 0.25,
+            }}
+          >
+            <Typography
+              variant="caption"
+              color={
+                (isVideoTab ? props.videoEstimate : props.imageEstimate)?.severity === "warn"
+                  ? "warning.main"
+                  : "text.secondary"
+              }
+              sx={{ fontFamily: "monospace", fontWeight: 500 }}
+            >
+              {(isVideoTab ? props.videoEstimate : props.imageEstimate)?.label}
+              {isVideoTab
+                ? ` · ${props.videoForm.width}x${props.videoForm.height} · ${props.videoForm.numFrames}f${props.videoForm.twoStage ? " (2-stage)" : ""}`
+                : ""}
+            </Typography>
+            {isVideoTab &&
+              props.videoEstimate?.severity === "warn" &&
+              !props.videoForm.twoStage && (
+                <Typography variant="caption" color="warning.main" sx={{ fontSize: "0.7rem" }}>
+                  Tip: try 2-Stage HD
+                </Typography>
+              )}
+          </Box>
         )}
 
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>

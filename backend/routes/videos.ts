@@ -135,10 +135,10 @@ function resolveKeyframeB64(
   return {};
 }
 
-function snapMultipleOf32(v: unknown, fallback: number, minVal = 128, maxVal = 1280): number {
+function snapMultiple(v: unknown, fallback: number, multiple = 32, minVal = 128, maxVal = 1920): number {
   const n = typeof v === "number" && Number.isFinite(v) ? v : fallback;
   const clamped = Math.max(minVal, Math.min(maxVal, Math.round(n)));
-  return Math.max(minVal, Math.round(clamped / 32) * 32);
+  return Math.max(minVal, Math.round(clamped / multiple) * multiple);
 }
 
 function snapFrames8kPlus1(v: unknown, fallback = 49): number {
@@ -181,6 +181,7 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       seed,
       randomize,
       audio,
+      two_stage,
       start_image,
       end_image,
       start_strength,
@@ -214,8 +215,10 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
     const mode: VideoJobMode =
       startKf.b64 && endKf.b64 ? "transition" : startKf.b64 ? "i2v" : "t2v";
 
-    const finalWidth = snapMultipleOf32(width, 768);
-    const finalHeight = snapMultipleOf32(height, 512);
+    const twoStage = two_stage === true;
+    const dimStep = twoStage ? 64 : 32;
+    const finalWidth = snapMultiple(width, twoStage ? 1024 : 768, dimStep);
+    const finalHeight = snapMultiple(height, twoStage ? 640 : 512, dimStep);
     const finalFrames = snapFrames8kPlus1(num_frames, 49);
     const finalFps =
       typeof fps === "number" && Number.isFinite(fps) && fps >= 8 && fps <= 60
@@ -248,6 +251,7 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       seed: typeof seed === "number" && Number.isFinite(seed) ? Math.floor(seed) : undefined,
       randomize: randomize !== false,
       enableAudio: audio !== false,
+      twoStage,
       startImageB64: startKf.b64,
       endImageB64: endKf.b64,
       startAssetId: startKf.assetId,

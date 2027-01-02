@@ -31,6 +31,15 @@ interface SizeSelectorControlProps {
   height: number;
   isMobile: boolean;
   onChange: (width: number, height: number) => void;
+  /** Dimension alignment step (default 16 for images, 32 or 64 for LTX-2.5 video). */
+  step?: number;
+  minDim?: number;
+  maxDim?: number;
+  baseTiers?: ReadonlyArray<{ base: number; label: string }>;
+  standardSizes?: ReadonlyArray<{ label: string; w: number; h: number }>;
+  /** When true, enforces `step` alignment without allowing users to disable snapping. */
+  lockSnap?: boolean;
+  disabled?: boolean;
 }
 
 const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
@@ -38,17 +47,25 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
   height,
   isMobile,
   onChange,
+  step = 16,
+  minDim = MIN_IMAGE_DIM,
+  maxDim = MAX_IMAGE_DIM,
+  baseTiers = BASE_SIZE_TIERS,
+  standardSizes = STANDARD_SCREEN_SIZES,
+  lockSnap = false,
+  disabled = false,
 }) => {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [align16, setAlign16] = useState(true);
+  const [alignSnap, setAlignSnap] = useState(true);
+  const activeStep = lockSnap || alignSnap ? step : 1;
 
   // Derive nearest base tier from current pixel area so the UI stays in sync
   const nearestBase = useMemo(() => {
     const side = Math.sqrt(Math.max(1, width * height));
-    let best: number = BASE_SIZE_TIERS[2].base;
+    let best: number = baseTiers[Math.min(2, baseTiers.length - 1)].base;
     let bestDiff = Infinity;
-    for (const tier of BASE_SIZE_TIERS) {
+    for (const tier of baseTiers) {
       const d = Math.abs(tier.base - side);
       if (d < bestDiff) {
         bestDiff = d;
@@ -56,7 +73,7 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
       }
     }
     return best;
-  }, [width, height]);
+  }, [width, height, baseTiers]);
 
   const [selectedBase, setSelectedBase] = useState<number>(nearestBase);
   const isPortrait = height > width;
@@ -64,6 +81,7 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
   const megapixels = (width * height) / 1_000_000;
 
   const openPicker = (el: HTMLElement) => {
+    if (disabled) return;
     setSelectedBase(nearestBase);
     if (isMobile) setSheetOpen(true);
     else setAnchorEl(el);
@@ -76,6 +94,7 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
 
   const handleSwap = (e?: React.MouseEvent) => {
     e?.stopPropagation();
+    if (disabled) return;
     onChange(height, width);
   };
 
@@ -83,26 +102,33 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
     setSelectedBase(base);
     // Preserve current aspect ratio when changing base tier
     const ratio = width / Math.max(1, height);
-    const step = align16 ? 16 : 1;
     if (Math.abs(ratio - 1) < 0.02) {
-      const side = snapDimension(base, step);
+      const side = snapDimension(base, activeStep, minDim, maxDim);
       onChange(side, side);
       return;
     }
     const area = base * base;
     onChange(
-      snapDimension(Math.sqrt(area * ratio), step),
-      snapDimension(Math.sqrt(area / ratio), step),
+      snapDimension(Math.sqrt(area * ratio), activeStep, minDim, maxDim),
+      snapDimension(Math.sqrt(area / ratio), activeStep, minDim, maxDim),
     );
   };
 
   const handleRatioSelect = (rw: number, rh: number) => {
-    const dims = computeDimensionsForRatio(rw, rh, selectedBase, isPortrait, align16);
+    const dims = computeDimensionsForRatio(
+      rw,
+      rh,
+      selectedBase,
+      isPortrait,
+      activeStep,
+      minDim,
+      maxDim,
+    );
     onChange(dims.width, dims.height);
   };
 
   const handleCustomDim = (axis: "w" | "h", raw: number) => {
-    const next = snapDimension(raw || MIN_IMAGE_DIM, align16 ? 16 : 1);
+    const next = snapDimension(raw || minDim, activeStep, minDim, maxDim);
     if (axis === "w") onChange(next, height);
     else onChange(width, next);
   };
@@ -149,8 +175,8 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.75, fontWeight: 500 }}>
           Base scale
         </Typography>
-        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 0.75 }}>
-          {BASE_SIZE_TIERS.map((tier) => {
+        <Box sx={{ display: "grid", gridTemplateColumns: `repeat(${baseTiers.length}, 1fr)`, gap: 0.75 }}>
+          {baseTiers.map((tier) => {
             const active = selectedBase === tier.base;
             return (
               <Box
@@ -217,7 +243,9 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
               preset.rh,
               selectedBase,
               isPortrait,
-              align16,
+              activeStep,
+              minDim,
+              maxDim,
             );
             const active = width === dims.width && height === dims.height;
             const dispLabel =
@@ -279,9 +307,11 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
           Standard sizes
         </Typography>
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
-          {STANDARD_SCREEN_SIZES.map((std) => {
-            const w = isPortrait ? std.h : std.w;
-            const h = isPortrait ? std.w : std.h;
+          {standardSizes.map((std) => {
+            const rawW = isPortrait ? std.h : std.w;
+            const rawH = isPortrait ? std.w : std.h;
+            const w = snapDimension(rawW, activeStep, minDim, maxDim);
+            const h = snapDimension(rawH, activeStep, minDim, maxDim);
             const active = width === w && height === h;
             return (
               <Box
@@ -321,7 +351,7 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
             type="number"
             size="small"
             label="Width (px)"
-            slotProps={{ htmlInput: { min: MIN_IMAGE_DIM, max: MAX_IMAGE_DIM, step: align16 ? 16 : 1 } }}
+            slotProps={{ htmlInput: { min: minDim, max: maxDim, step: activeStep } }}
             value={width}
             onChange={(e) => handleCustomDim("w", Number(e.target.value))}
           />
@@ -332,30 +362,39 @@ const SizeSelectorControl: React.FC<SizeSelectorControlProps> = ({
             type="number"
             size="small"
             label="Height (px)"
-            slotProps={{ htmlInput: { min: MIN_IMAGE_DIM, max: MAX_IMAGE_DIM, step: align16 ? 16 : 1 } }}
+            slotProps={{ htmlInput: { min: minDim, max: maxDim, step: activeStep } }}
             value={height}
             onChange={(e) => handleCustomDim("h", Number(e.target.value))}
           />
         </Box>
 
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <FormControlLabel
-            control={
-              <Checkbox
-                size="small"
-                checked={align16}
-                onChange={(e) => {
-                  const nextSnap = e.target.checked;
-                  setAlign16(nextSnap);
-                  if (nextSnap) {
-                    onChange(snapDimension(width, 16), snapDimension(height, 16));
-                  }
-                }}
-              />
-            }
-            label={<Typography variant="caption">Snap to multiples of 16</Typography>}
-            sx={{ m: 0 }}
-          />
+          {lockSnap ? (
+            <Typography variant="caption" color="text.secondary">
+              Aligned to multiples of {step} px
+            </Typography>
+          ) : (
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={alignSnap}
+                  onChange={(e) => {
+                    const nextSnap = e.target.checked;
+                    setAlignSnap(nextSnap);
+                    if (nextSnap) {
+                      onChange(
+                        snapDimension(width, step, minDim, maxDim),
+                        snapDimension(height, step, minDim, maxDim),
+                      );
+                    }
+                  }}
+                />
+              }
+              label={<Typography variant="caption">Snap to multiples of {step}</Typography>}
+              sx={{ m: 0 }}
+            />
+          )}
           {megapixels > 3.2 && (
             <Typography variant="caption" color="warning.main" sx={{ fontWeight: 500 }}>
               Large canvas ({megapixels.toFixed(1)} MP)

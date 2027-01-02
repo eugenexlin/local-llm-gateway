@@ -41,6 +41,7 @@ export interface VideoJobSnapshot {
   numFrames: number;
   fps: number;
   enableAudio: boolean;
+  twoStage: boolean;
   status: VideoJobStatus;
   activeGatewayRequestId: string | null;
   asset: VideoJobAsset | null;
@@ -84,6 +85,7 @@ export interface StartVideoJobInput {
   seed?: number;
   randomize: boolean;
   enableAudio: boolean;
+  twoStage?: boolean;
   startImageB64?: string;
   endImageB64?: string;
   startAssetId?: string;
@@ -126,6 +128,7 @@ function toSnapshot(job: InternalVideoJob): VideoJobSnapshot {
     numFrames: job.numFrames,
     fps: job.fps,
     enableAudio: job.enableAudio,
+    twoStage: job.twoStage,
     status: job.status,
     activeGatewayRequestId: job.activeGatewayRequestId,
     asset: job.asset,
@@ -159,6 +162,7 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
     numFrames: input.numFrames,
     fps: input.fps,
     enableAudio: input.enableAudio,
+    twoStage: Boolean(input.twoStage),
     status: "running",
     activeGatewayRequestId: null,
     asset: null,
@@ -201,6 +205,7 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
         fps: input.fps,
         seed: effectiveSeed,
         audio: input.enableAudio,
+        two_stage: Boolean(input.twoStage),
         response_format: "b64_json",
       };
       if (input.negativePrompt) body.negative_prompt = input.negativePrompt;
@@ -271,6 +276,7 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
             (((json.num_frames ?? input.numFrames) || 1) / ((json.fps ?? input.fps) || 24)).toFixed(2),
           ),
           has_audio: json.has_audio ?? input.enableAudio,
+          two_stage: Boolean(input.twoStage),
           steps: input.steps,
           guidance_scale: input.guidanceScale,
           seed: effectiveSeed,

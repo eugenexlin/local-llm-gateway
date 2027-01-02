@@ -348,6 +348,29 @@ describe("Video Generation Routes, Jobs & HTTP Range Streaming", () => {
     expect(lastUpstreamBody.end_strength).toBe(0.85);
   });
 
+  it("snaps dimensions to multiples of 64 and forwards two_stage when 2-Stage HD Upscale is enabled", async () => {
+    const startRes = await requestJson("POST", "/api/videos/jobs", {
+      model: "ltx-2.5",
+      prompt: "cinematic drone shot over snowy peaks",
+      width: 1270, // snaps to 1280 (multiple of 64)
+      height: 750, // snaps to 768 (multiple of 64)
+      num_frames: 49,
+      fps: 24,
+      audio: true,
+      two_stage: true,
+    });
+
+    expect(startRes.status).toBe(202);
+    expect(startRes.json.job.width).toBe(1280);
+    expect(startRes.json.job.height).toBe(768);
+    expect(startRes.json.job.twoStage).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 120));
+    expect(lastUpstreamBody.width).toBe(1280);
+    expect(lastUpstreamBody.height).toBe(768);
+    expect(lastUpstreamBody.two_stage).toBe(true);
+  });
+
   it("empties only video trash when DELETE /api/videos/trash is called", async () => {
     const res = await requestJson("DELETE", "/api/videos/trash");
     expect(res.status).toBe(200);

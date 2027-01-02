@@ -67,6 +67,8 @@ export interface KeyframeSelection {
   dataUrl?: string;
   previewUrl: string;
   label: string;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface StartVideoJobPayload {
@@ -82,6 +84,7 @@ export interface StartVideoJobPayload {
   seed?: number;
   randomize: boolean;
   audio: boolean;
+  two_stage?: boolean;
   start_image?: { assetId?: string; dataUrl?: string };
   end_image?: { assetId?: string; dataUrl?: string };
   start_strength?: number;

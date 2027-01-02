@@ -21,21 +21,21 @@ import {
 } from "@mui/material";
 import ClearIcon from "@mui/icons-material/Clear";
 import CollectionsIcon from "@mui/icons-material/Collections";
+import HighQualityIcon from "@mui/icons-material/HighQuality";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import type { ModelConfig } from "../../types/metrics";
 import type { KeyframeSelection, VideoJobMode } from "../../hooks/useVideoApi";
 import ModeSegmentedToggle from "./ModeSegmentedToggle";
-
-export const VIDEO_RESOLUTION_PRESETS = [
-  { label: "768 x 512 (3:2 Landscape)", width: 768, height: 512 },
-  { label: "512 x 768 (2:3 Portrait)", width: 512, height: 768 },
-  { label: "832 x 480 (16:9 Wide)", width: 832, height: 480 },
-  { label: "640 x 640 (1:1 Square)", width: 640, height: 640 },
-  { label: "1024 x 576 (HD 16:9)", width: 1024, height: 576 },
-  { label: "384 x 256 (Fast Preview)", width: 384, height: 256 },
-];
+import SizeSelectorControl from "./SizeSelectorControl";
+import {
+  VIDEO_BASE_SIZE_TIERS,
+  VIDEO_STANDARD_SIZES,
+  computeMatchedVideoDimensions,
+  snapDimension,
+  type EditSizeMode,
+} from "./studioTools";
 
 export const VIDEO_FRAME_PRESETS = [
   { frames: 17, label: "17f (~0.7s preview)" },
@@ -52,6 +52,8 @@ export interface VideoDraftState {
   negativePrompt: string;
   width: number;
   height: number;
+  sizeMode: EditSizeMode;
+  twoStage: boolean;
   numFrames: number;
   fps: number;
   enableAudio: boolean;
@@ -72,6 +74,8 @@ export const DEFAULT_VIDEO_DRAFT: VideoDraftState = {
   negativePrompt: "",
   width: 768,
   height: 512,
+  sizeMode: "match_ref",
+  twoStage: false,
   numFrames: 49,
   fps: 24,
   enableAudio: true,
@@ -89,11 +93,18 @@ export interface VideoTabContentProps {
   form: VideoDraftState;
   onChange: (patch: Partial<VideoDraftState>) => void;
   videoModels: ModelConfig[];
+  isMobile: boolean;
   advanced: boolean;
   onAdvancedChange: (adv: boolean) => void;
   disabled: boolean;
   apiError: string | null;
   onPickKeyframeFromGallery: (target: "start" | "end") => void;
+}
+
+function aspectDiffRatio(w1: number, h1: number, w2: number, h2: number): number {
+  const a1 = w1 / Math.max(1, h1);
+  const a2 = w2 / Math.max(1, h2);
+  return Math.abs(a1 - a2) / Math.max(a1, a2);
 }
 
 const KeyframeCard: React.FC<{
@@ -111,7 +122,20 @@ const KeyframeCard: React.FC<{
     reader.onload = () => {
       const dataUrl = typeof reader.result === "string" ? reader.result : "";
       if (!dataUrl) return;
-      onUpload({ dataUrl, previewUrl: dataUrl, label: file.name });
+      const img = new Image();
+      img.onload = () => {
+        onUpload({
+          dataUrl,
+          previewUrl: dataUrl,
+          label: file.name,
+          width: img.naturalWidth || null,
+          height: img.naturalHeight || null,
+        });
+      };
+      img.onerror = () => {
+        onUpload({ dataUrl, previewUrl: dataUrl, label: file.name });
+      };
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
     e.target.value = "";
@@ -152,12 +176,21 @@ const KeyframeCard: React.FC<{
             <Typography variant="caption" noWrap sx={{ display: "block", fontWeight: 500 }}>
               {selection.label}
             </Typography>
+            {selection.width && selection.height && (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: "block", fontFamily: "monospace", fontSize: "0.68rem" }}
+              >
+                {`${selection.width} x ${selection.height} px`}
+              </Typography>
+            )}
             <Button
               size="small"
               variant="text"
               disabled={disabled}
               onClick={onPickFromGallery}
-              sx={{ p: 0, minWidth: 0, mt: 0.25, textTransform: "none" }}
+              sx={{ p: 0, minWidth: 0, mt: 0.15, textTransform: "none" }}
             >
               Change from Gallery
             </Button>
@@ -196,6 +229,7 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
   form,
   onChange,
   videoModels,
+  isMobile,
   advanced,
   onAdvancedChange,
   disabled,
@@ -203,10 +237,60 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
   onPickKeyframeFromGallery,
 }) => {
   const selectedModel = videoModels.find((m) => m.name === form.model);
-  const resKey = `${form.width}x${form.height}`;
-  const hasMatchingPreset = VIDEO_RESOLUTION_PRESETS.some(
-    (p) => `${p.width}x${p.height}` === resKey,
-  );
+  const dimStep = form.twoStage ? 64 : 32;
+  const maxDim = form.twoStage ? 1536 : 1280;
+  const targetArea = form.twoStage ? 1024 * 640 : 768 * 512;
+
+  const hasStartKf = form.mode !== "t2v" && Boolean(form.startKeyframe);
+  const startW = form.startKeyframe?.width ?? null;
+  const startH = form.startKeyframe?.height ?? null;
+  const endW = form.endKeyframe?.width ?? null;
+  const endH = form.endKeyframe?.height ?? null;
+
+  const startMismatch =
+    hasStartKf && startW && startH
+      ? aspectDiffRatio(startW, startH, form.width, form.height) > 0.08
+      : false;
+  const endMismatch =
+    form.mode === "transition" && startW && startH && endW && endH
+      ? aspectDiffRatio(startW, startH, endW, endH) > 0.08
+      : false;
+
+  const applyMatchStartFrame = (
+    kf: KeyframeSelection | null,
+    step = dimStep,
+    area = targetArea,
+    mDim = maxDim,
+  ) => {
+    if (!kf?.width || !kf?.height) return;
+    const matched = computeMatchedVideoDimensions(kf.width, kf.height, step, area, mDim);
+    onChange({ width: matched.width, height: matched.height, sizeMode: "match_ref" });
+  };
+
+  const handleUploadStart = (sel: KeyframeSelection) => {
+    if (form.sizeMode === "match_ref" && sel.width && sel.height) {
+      const matched = computeMatchedVideoDimensions(sel.width, sel.height, dimStep, targetArea, maxDim);
+      onChange({ startKeyframe: sel, width: matched.width, height: matched.height });
+    } else {
+      onChange({ startKeyframe: sel });
+    }
+  };
+
+  const handleToggleTwoStage = (checked: boolean) => {
+    const nextStep = checked ? 64 : 32;
+    const nextMax = checked ? 1536 : 1280;
+    const nextArea = checked ? 1024 * 640 : 768 * 512;
+    if (hasStartKf && form.sizeMode === "match_ref" && startW && startH) {
+      const matched = computeMatchedVideoDimensions(startW, startH, nextStep, nextArea, nextMax);
+      onChange({ twoStage: checked, width: matched.width, height: matched.height });
+    } else {
+      onChange({
+        twoStage: checked,
+        width: snapDimension(form.width, nextStep, 256, nextMax),
+        height: snapDimension(form.height, nextStep, 256, nextMax),
+      });
+    }
+  };
 
   const promptPlaceholder =
     form.mode === "t2v"
@@ -295,7 +379,7 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
             selection={form.startKeyframe}
             disabled={disabled}
             onPickFromGallery={() => onPickKeyframeFromGallery("start")}
-            onUpload={(sel) => onChange({ startKeyframe: sel })}
+            onUpload={handleUploadStart}
             onClear={() => onChange({ startKeyframe: null })}
           />
           {form.mode === "transition" && (
@@ -332,33 +416,137 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
         </Box>
       )}
 
-      {/* Resolution + Length + FPS */}
-      <FormControl size="small" fullWidth disabled={disabled}>
-        <InputLabel>Resolution</InputLabel>
-        <Select
-          label="Resolution"
-          value={hasMatchingPreset ? resKey : "custom"}
-          onChange={(e) => {
-            const val = String(e.target.value);
-            const found = VIDEO_RESOLUTION_PRESETS.find(
-              (p) => `${p.width}x${p.height}` === val,
-            );
-            if (found) onChange({ width: found.width, height: found.height });
-          }}
-        >
-          {VIDEO_RESOLUTION_PRESETS.map((p) => (
-            <MenuItem key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
-              {p.label}
-            </MenuItem>
-          ))}
-          {!hasMatchingPreset && (
-            <MenuItem value="custom">
-              Custom ({form.width} x {form.height})
-            </MenuItem>
-          )}
-        </Select>
-      </FormControl>
+      {/* Output Size: Match Photo | Custom when I2V/Transition, or full SizeSelectorControl */}
+      {hasStartKf ? (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, display: "block" }}>
+                Output size
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.7rem", fontFamily: "monospace" }}>
+                {form.sizeMode === "match_ref"
+                  ? `Matches Start Frame (${form.width} x ${form.height})`
+                  : `Custom (${form.width} x ${form.height})`}
+              </Typography>
+            </Box>
+            <Box
+              role="group"
+              aria-label="Video output size mode"
+              sx={{
+                display: "inline-grid",
+                gridTemplateColumns: "auto auto",
+                p: "2px",
+                borderRadius: "9999px",
+                border: "1px solid",
+                borderColor: "divider",
+                bgcolor: "action.hover",
+                flexShrink: 0,
+              }}
+            >
+              {(
+                [
+                  { id: "match_ref", label: "Match Photo" },
+                  { id: "custom", label: "Custom" },
+                ] as const
+              ).map((opt) => {
+                const active = form.sizeMode === opt.id;
+                return (
+                  <Box
+                    key={opt.id}
+                    component="button"
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (opt.id === "match_ref") applyMatchStartFrame(form.startKeyframe);
+                      else onChange({ sizeMode: "custom" });
+                    }}
+                    sx={{
+                      height: 26,
+                      px: 1.25,
+                      borderRadius: "9999px",
+                      border: "none",
+                      bgcolor: active ? "primary.main" : "transparent",
+                      color: active ? "primary.contrastText" : "text.secondary",
+                      cursor: disabled ? "default" : "pointer",
+                      fontSize: "0.74rem",
+                      fontWeight: 600,
+                      fontFamily: "inherit",
+                      transition: "all 140ms ease",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {opt.label}
+                  </Box>
+                );
+              })}
+            </Box>
+          </Box>
 
+          {form.sizeMode === "custom" && (
+            <SizeSelectorControl
+              width={form.width}
+              height={form.height}
+              isMobile={isMobile}
+              step={dimStep}
+              minDim={256}
+              maxDim={maxDim}
+              baseTiers={VIDEO_BASE_SIZE_TIERS}
+              standardSizes={VIDEO_STANDARD_SIZES}
+              lockSnap
+              disabled={disabled}
+              onChange={(w, h) => onChange({ width: w, height: h })}
+            />
+          )}
+        </Box>
+      ) : (
+        <SizeSelectorControl
+          width={form.width}
+          height={form.height}
+          isMobile={isMobile}
+          step={dimStep}
+          minDim={256}
+          maxDim={maxDim}
+          baseTiers={VIDEO_BASE_SIZE_TIERS}
+          standardSizes={VIDEO_STANDARD_SIZES}
+          lockSnap
+          disabled={disabled}
+          onChange={(w, h) => onChange({ width: w, height: h })}
+        />
+      )}
+
+      {/* Aspect Ratio Mismatch Warnings (never stretched — center-cropped) */}
+      {startMismatch && (
+        <Alert
+          severity="warning"
+          sx={{ py: 0.5, px: 1.25 }}
+          action={
+            <Button
+              size="small"
+              color="inherit"
+              disabled={disabled}
+              onClick={() => applyMatchStartFrame(form.startKeyframe)}
+              sx={{ textTransform: "none", whiteSpace: "nowrap" }}
+            >
+              Match ratio
+            </Button>
+          }
+        >
+          <Typography variant="caption" sx={{ display: "block", lineHeight: 1.35 }}>
+            Output aspect ratio differs from Start Frame ({startW}x{startH}) — edges will be center-cropped rather than stretched.
+          </Typography>
+        </Alert>
+      )}
+      {endMismatch && (
+        <Alert severity="info" sx={{ py: 0.5, px: 1.25 }}>
+          <Typography variant="caption" sx={{ display: "block", lineHeight: 1.35 }}>
+            Start ({startW}x{startH}) and End ({endW}x{endH}) photos have different aspect ratios — the End Frame will be center-cropped to match.
+          </Typography>
+        </Alert>
+      )}
+
+      {/* Length + FPS */}
       <Box sx={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 1 }}>
         <FormControl size="small" fullWidth disabled={disabled}>
           <InputLabel>Length</InputLabel>
@@ -392,22 +580,46 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
         </FormControl>
       </Box>
 
-      {/* Stereo Audio Toggle */}
-      <FormControlLabel
-        control={
-          <Switch
-            checked={form.enableAudio}
-            disabled={disabled}
-            onChange={(e) => onChange({ enableAudio: e.target.checked })}
-          />
-        }
-        label={
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-            <VolumeUpIcon fontSize="small" color={form.enableAudio ? "info" : "disabled"} />
-            <Typography variant="body2">Synchronized Stereo Audio</Typography>
-          </Box>
-        }
-      />
+      {/* 2-Stage HD Upscale & Stereo Audio Switches */}
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25 }}>
+        <FormControlLabel
+          control={
+            <Switch
+              checked={form.twoStage}
+              disabled={disabled}
+              onChange={(e) => handleToggleTwoStage(e.target.checked)}
+            />
+          }
+          label={
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+              <HighQualityIcon fontSize="small" color={form.twoStage ? "primary" : "disabled"} />
+              <Box>
+                <Typography variant="body2" sx={{ lineHeight: 1.2 }}>
+                  2-Stage HD Upscale (x2)
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.68rem" }}>
+                  Faster half-res motion pass -&gt; learned 2x upscale -&gt; 3-step HD refine
+                </Typography>
+              </Box>
+            </Box>
+          }
+        />
+        <FormControlLabel
+          control={
+            <Switch
+              checked={form.enableAudio}
+              disabled={disabled}
+              onChange={(e) => onChange({ enableAudio: e.target.checked })}
+            />
+          }
+          label={
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+              <VolumeUpIcon fontSize="small" color={form.enableAudio ? "info" : "disabled"} />
+              <Typography variant="body2">Synchronized Stereo Audio</Typography>
+            </Box>
+          }
+        />
+      </Box>
 
       {/* Advanced Video Controls */}
       <Collapse in={advanced} unmountOnExit={false}>

@@ -33,6 +33,8 @@ import {
   pickEditCapableModel,
 } from "../utils/imageModelCapabilities";
 import { readFileAsUploadItem, triggerAssetDownload } from "../utils/studioFileUtils";
+import { estimateImageRuntime, estimateVideoRuntime } from "../utils/runtimeEstimator";
+import { computeMatchedVideoDimensions } from "../components/images/studioTools";
 import GalleryView from "../components/images/GalleryView";
 import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
 import type { HeroRect } from "../components/images/useHeroTransition";
@@ -441,6 +443,7 @@ const ImageStudio: React.FC = () => {
         seed: seedNum !== undefined && Number.isFinite(seedNum) ? seedNum : undefined,
         randomize: videoForm.randomize,
         audio: videoForm.enableAudio,
+        two_stage: videoForm.twoStage,
         start_image:
           videoForm.mode !== "t2v" && videoForm.startKeyframe
             ? {
@@ -478,27 +481,53 @@ const ImageStudio: React.FC = () => {
       assetId: a.assetId,
       previewUrl: a.thumbUrl || a.url,
       label: prompt ? prompt.slice(0, 42) : `Photo ${a.assetId.slice(0, 8)}`,
+      width: a.width,
+      height: a.height,
     };
   };
 
   const openAnimateForPhoto = useCallback((photo: GalleryAsset) => {
-    setVideoForm((prev) => ({
-      ...prev,
-      mode: "i2v",
-      startKeyframe: assetToKeyframe(photo),
-    }));
+    setVideoForm((prev) => {
+      const step = prev.twoStage ? 64 : 32;
+      const area = prev.twoStage ? 1024 * 640 : 768 * 512;
+      const maxD = prev.twoStage ? 1536 : 1280;
+      const matched =
+        photo.width && photo.height
+          ? computeMatchedVideoDimensions(photo.width, photo.height, step, area, maxD)
+          : { width: prev.width, height: prev.height };
+      return {
+        ...prev,
+        mode: "i2v",
+        sizeMode: "match_ref",
+        width: matched.width,
+        height: matched.height,
+        startKeyframe: assetToKeyframe(photo),
+      };
+    });
     setSheetTab("video");
     setDrawerOpen(true);
   }, []);
 
   const openTransitionForPhotos = useCallback(
     (startPhoto: GalleryAsset, endPhoto: GalleryAsset) => {
-      setVideoForm((prev) => ({
-        ...prev,
-        mode: "transition",
-        startKeyframe: assetToKeyframe(startPhoto),
-        endKeyframe: assetToKeyframe(endPhoto),
-      }));
+      setVideoForm((prev) => {
+        const step = prev.twoStage ? 64 : 32;
+        const area = prev.twoStage ? 1024 * 640 : 768 * 512;
+        const maxD = prev.twoStage ? 1536 : 1280;
+        const matched =
+          startPhoto.width && startPhoto.height
+            ? computeMatchedVideoDimensions(startPhoto.width, startPhoto.height, step, area, maxD)
+            : { width: prev.width, height: prev.height };
+        return {
+          ...prev,
+          mode: "transition",
+          sizeMode: "match_ref",
+          width: matched.width,
+          height: matched.height,
+          startKeyframe: assetToKeyframe(startPhoto),
+          endKeyframe: assetToKeyframe(endPhoto),
+        };
+      });
       setSheetTab("video");
       setDrawerOpen(true);
     },
@@ -524,6 +553,7 @@ const ImageStudio: React.FC = () => {
         numFrames: typeof m.num_frames === "number" ? m.num_frames : prev.numFrames,
         fps: typeof m.fps === "number" ? m.fps : prev.fps,
         enableAudio: typeof m.has_audio === "boolean" ? m.has_audio : prev.enableAudio,
+        twoStage: typeof m.two_stage === "boolean" ? m.two_stage : prev.twoStage,
         steps: typeof m.steps === "number" ? String(m.steps) : "",
         guidanceScale:
           typeof m.guidance_scale === "number" ? String(m.guidance_scale) : "",
@@ -816,7 +846,21 @@ const ImageStudio: React.FC = () => {
         onOpenViewer={openViewer}
         onPickAsset={(asset) => {
           if (pickerTarget === "video-start") {
-            setVideoForm((prev) => ({ ...prev, startKeyframe: assetToKeyframe(asset) }));
+            setVideoForm((prev) => {
+              const step = prev.twoStage ? 64 : 32;
+              const area = prev.twoStage ? 1024 * 640 : 768 * 512;
+              const maxD = prev.twoStage ? 1536 : 1280;
+              const matched =
+                prev.sizeMode === "match_ref" && asset.width && asset.height
+                  ? computeMatchedVideoDimensions(asset.width, asset.height, step, area, maxD)
+                  : { width: prev.width, height: prev.height };
+              return {
+                ...prev,
+                width: matched.width,
+                height: matched.height,
+                startKeyframe: assetToKeyframe(asset),
+              };
+            });
             setSheetTab("video");
             setPickerTarget(null);
             setDrawerOpen(true);
@@ -912,6 +956,38 @@ const ImageStudio: React.FC = () => {
         }}
         onGenerateVideo={() => void handleGenerateVideo()}
         onCancelVideo={() => void handleCancelVideoJob()}
+        imageEstimate={
+          draft.model
+            ? estimateImageRuntime({
+                model: draft.model,
+                width:
+                  draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
+                    ? draft.refImages[0]?.width || draft.width
+                    : draft.width,
+                height:
+                  draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
+                    ? draft.refImages[0]?.height || draft.height
+                    : draft.height,
+                steps: draft.advanced ? draft.steps : resolveSteps(draft.model, "standard"),
+                batchCount: !draft.advanced || draft.randomize ? draft.batchCount : 1,
+                historyAssets: feed.assets,
+              })
+            : null
+        }
+        videoEstimate={
+          videoForm.model
+            ? estimateVideoRuntime({
+                model: videoForm.model,
+                width: videoForm.width,
+                height: videoForm.height,
+                numFrames: videoForm.numFrames,
+                steps: videoForm.steps.trim() ? Number(videoForm.steps) : undefined,
+                enableAudio: videoForm.enableAudio,
+                twoStage: videoForm.twoStage,
+                historyAssets: feed.assets,
+              })
+            : null
+        }
         imageModels={imageModels}
         loras={loras}
         model={draft.model}

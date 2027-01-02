@@ -57,6 +57,14 @@ export const BASE_SIZE_TIERS = [
   { base: 2048, label: "2048" },
 ] as const;
 
+export const VIDEO_BASE_SIZE_TIERS = [
+  { base: 384, label: "384" },
+  { base: 512, label: "512" },
+  { base: 640, label: "640" },
+  { base: 768, label: "768" },
+  { base: 1024, label: "1024" },
+] as const;
+
 export const RATIO_PRESETS = [
   { id: "1:1", rw: 1, rh: 1 },
   { id: "4:3", rw: 4, rh: 3 },
@@ -73,15 +81,29 @@ export const STANDARD_SCREEN_SIZES = [
   { label: "1440p", w: 2560, h: 1440 },
 ] as const;
 
+export const VIDEO_STANDARD_SIZES = [
+  { label: "360p", w: 640, h: 384 },
+  { label: "480p", w: 832, h: 480 },
+  { label: "576p", w: 1024, h: 576 },
+  { label: "720p", w: 1280, h: 704 },
+] as const;
+
 export const MIN_IMAGE_DIM = 256;
 export const MAX_IMAGE_DIM = 4096;
 
-export function snapDimension(value: number, step: number = 16): number {
-  const clamped = Math.max(MIN_IMAGE_DIM, Math.min(MAX_IMAGE_DIM, value));
+export function snapDimension(
+  value: number,
+  step: number = 16,
+  minDim: number = MIN_IMAGE_DIM,
+  maxDim: number = MAX_IMAGE_DIM,
+): number {
+  const clamped = Math.max(minDim, Math.min(maxDim, value));
   if (step <= 1) return Math.round(clamped);
+  const alignedMin = Math.ceil(minDim / step) * step;
+  const alignedMax = Math.floor(maxDim / step) * step;
   return Math.max(
-    MIN_IMAGE_DIM,
-    Math.min(MAX_IMAGE_DIM, Math.round(clamped / step) * step),
+    alignedMin,
+    Math.min(alignedMax, Math.round(clamped / step) * step),
   );
 }
 
@@ -94,19 +116,39 @@ export function computeDimensionsForRatio(
   rh: number,
   baseSize: number,
   portrait: boolean,
-  align16: boolean = true,
+  alignStep: boolean | number = true,
+  minDim: number = MIN_IMAGE_DIM,
+  maxDim: number = MAX_IMAGE_DIM,
 ): { width: number; height: number } {
+  const step =
+    typeof alignStep === "number" ? alignStep : alignStep ? 16 : 1;
   if (rw === rh) {
-    const side = align16 ? snapDimension(baseSize, 16) : snapDimension(baseSize, 1);
+    const side = snapDimension(baseSize, step, minDim, maxDim);
     return { width: side, height: side };
   }
   const a = portrait ? rh : rw;
   const b = portrait ? rw : rh;
   const area = baseSize * baseSize;
-  const step = align16 ? 16 : 1;
   return {
-    width: snapDimension(Math.sqrt(area * (a / b)), step),
-    height: snapDimension(Math.sqrt(area * (b / a)), step),
+    width: snapDimension(Math.sqrt(area * (a / b)), step, minDim, maxDim),
+    height: snapDimension(Math.sqrt(area * (b / a)), step, minDim, maxDim),
+  };
+}
+
+export function computeMatchedVideoDimensions(
+  srcW: number,
+  srcH: number,
+  step: number = 32,
+  targetArea: number = 768 * 512,
+  maxDim: number = 1280,
+): { width: number; height: number } {
+  const ratio = Math.max(0.25, Math.min(4.0, srcW / Math.max(1, srcH)));
+  const rawW = Math.sqrt(targetArea * ratio);
+  const rawH = Math.sqrt(targetArea / ratio);
+  const minD = Math.max(256, step * 4);
+  return {
+    width: snapDimension(rawW, step, minD, maxDim),
+    height: snapDimension(rawH, step, minD, maxDim),
   };
 }
 
