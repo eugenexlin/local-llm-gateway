@@ -113,6 +113,7 @@ export interface PhotoViewerOverlayProps {
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
   onAnimateAsset?: (asset: GalleryAsset) => void;
+  onExtendVideoAsset?: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onUseSeed: (seed: number) => void;
   onDownload: (asset: GalleryAsset) => void;
@@ -137,6 +138,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   onPhotoToolsAsset,
   onEditAsset,
   onAnimateAsset,
+  onExtendVideoAsset,
   onReuseParams,
   onUseSeed,
   onDownload,
@@ -963,6 +965,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           onPhotoToolsAsset={onPhotoToolsAsset}
           onEditAsset={onEditAsset}
           onAnimateAsset={onAnimateAsset}
+          onExtendVideoAsset={onExtendVideoAsset}
           onReuseParams={onReuseParams}
           onDownload={onDownload}
           onToggleInfo={() => (infoOpen ? closeInfo() : openInfo())}

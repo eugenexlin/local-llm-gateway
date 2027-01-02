@@ -5,6 +5,7 @@ import {
   registerRequest,
 } from "./requestRegistry";
 import { saveMediaAsset } from "./mediaStore";
+import { recordMediaTiming } from "./mediaTimingStore";
 
 export type ImageJobKind = "generate" | "edit";
 export type InpaintMode = "auto" | "crop_stitch" | "erase" | "full";
@@ -238,12 +239,14 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
         if (input.negativePrompt) body.negative_prompt = input.negativePrompt;
 
         try {
+          const tStart = Date.now();
           const { statusCode, json } = await input.executeUpstream(
             upstreamPath,
             body,
             gatewayRequestId,
             job.abortController.signal,
           );
+          const wallMs = Date.now() - tStart;
 
           if (job.cancelled || job.abortController.signal.aborted) break;
 
@@ -257,6 +260,24 @@ export function startImageJob(input: StartImageJobInput): ImageJobSnapshot {
               message,
             );
             throw new Error(message);
+          }
+
+          const reportedTotal =
+            typeof json.timings_ms?.total === "number" && json.timings_ms.total > 100
+              ? json.timings_ms.total
+              : wallMs;
+          const imgW = json.width ?? input.width ?? 1024;
+          const imgH = json.height ?? input.height ?? 1024;
+          if ((json.data || []).length > 0) {
+            recordMediaTiming({
+              kind: "image",
+              serverKey: input.baseUrl,
+              model: input.modelName,
+              width: imgW,
+              height: imgH,
+              steps: input.steps,
+              totalMs: reportedTotal,
+            });
           }
 
           for (const entry of json.data || []) {

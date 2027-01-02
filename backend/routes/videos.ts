@@ -19,7 +19,12 @@ import {
   getMediaAssetForUser,
   listMediaAssetsForUser,
   restoreMediaAsset,
+  saveMediaAsset,
 } from "../utils/mediaStore";
+import {
+  enhanceVideoPrompt,
+  stitchVideoFiles,
+} from "../utils/videoPromptEnhancer";
 
 const router = express.Router();
 
@@ -295,6 +300,120 @@ router.post("/jobs/:jobId/cancel", requireAuth, (req: SessionRequest, res: Respo
     job: result.job,
     gatewayRequestId: result.gatewayRequestId,
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/videos/enhance-prompt — LLM cinematography & audio expand */
+/* ------------------------------------------------------------------ */
+
+router.post("/enhance-prompt", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const { prompt, mode, audio, chatModel } = req.body as Record<string, unknown>;
+    const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+    if (!promptStr) {
+      return res.status(400).json({ error: "`prompt` is required to enhance" });
+    }
+    const modeVal: VideoJobMode =
+      mode === "i2v" || mode === "transition" ? mode : "t2v";
+
+    const result = await enhanceVideoPrompt({
+      prompt: promptStr,
+      mode: modeVal,
+      enableAudio: audio !== false,
+      chatModel: typeof chatModel === "string" && chatModel.trim() ? chatModel.trim() : undefined,
+    });
+    return res.json(result);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const status = msg.includes("No chat LLM") ? 503 : 502;
+    return res.status(status).json({ error: msg });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/videos/stitch — Concatenate 2..8 gallery videos into MP4  */
+/* ------------------------------------------------------------------ */
+
+router.post("/stitch", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const { assetIds } = req.body as { assetIds?: unknown };
+    if (!Array.isArray(assetIds) || assetIds.length < 2 || assetIds.length > 8) {
+      return res.status(400).json({ error: "Select between 2 and 8 video clips to stitch." });
+    }
+
+    const diskPaths: string[] = [];
+    const sourceIds: string[] = [];
+    let firstW: number | null = null;
+    let firstH: number | null = null;
+    let firstFps: number | undefined;
+    let anyAudio = false;
+    const prompts: string[] = [];
+
+    for (const rawId of assetIds) {
+      if (typeof rawId !== "string" || !rawId.trim()) {
+        return res.status(400).json({ error: "Invalid assetId in stitch list." });
+      }
+      const found = getMediaAssetForUser(rawId, userId);
+      if (!found || found.asset.kind !== "video" || !fs.existsSync(found.diskPath)) {
+        return res.status(404).json({ error: `Video asset not found: ${rawId}` });
+      }
+      diskPaths.push(found.diskPath);
+      sourceIds.push(found.asset.id);
+      if (firstW === null && found.asset.width) firstW = found.asset.width;
+      if (firstH === null && found.asset.height) firstH = found.asset.height;
+      if (firstFps === undefined && typeof found.asset.metadata?.fps === "number") {
+        firstFps = found.asset.metadata.fps;
+      }
+      if (found.asset.metadata?.has_audio !== false) anyAudio = true;
+      if (typeof found.asset.metadata?.prompt === "string" && found.asset.metadata.prompt.trim()) {
+        prompts.push(found.asset.metadata.prompt.trim());
+      }
+    }
+
+    const stitchedBuf = await stitchVideoFiles(diskPaths);
+    const saved = saveMediaAsset({
+      userId,
+      kind: "video",
+      mimeType: "video/mp4",
+      data: stitchedBuf,
+      width: firstW,
+      height: firstH,
+      metadata: {
+        mode: "stitched",
+        source_asset_ids: sourceIds,
+        clip_count: sourceIds.length,
+        fps: firstFps ?? 24,
+        has_audio: anyAudio,
+        prompt: prompts.length > 0 ? prompts.join(" -> ") : `Stitched ${sourceIds.length} clips`,
+      },
+    });
+
+    return res.status(201).json({
+      asset: {
+        assetId: saved.id,
+        url: saved.url,
+        thumbUrl: saved.thumbUrl,
+        kind: saved.kind,
+        mimeType: saved.mimeType,
+        width: saved.width,
+        height: saved.height,
+        sizeBytes: saved.sizeBytes,
+        createdAt: saved.createdAt,
+        deletedAt: saved.deletedAt,
+        conversationId: saved.conversationId,
+        metadata: saved.metadata,
+      },
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return res.status(500).json({ error: `Failed to stitch videos: ${msg}` });
+  }
 });
 
 /* ------------------------------------------------------------------ */

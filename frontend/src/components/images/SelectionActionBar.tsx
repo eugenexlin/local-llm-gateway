@@ -18,11 +18,14 @@ interface SelectionActionBarProps {
   canUseAsRef: boolean;
   canAnimate: boolean;
   canTransition: boolean;
+  canStitch?: boolean;
+  stitching?: boolean;
   onClear: () => void;
   onSelectAllToggle: () => void;
   onUseAsRef: () => void;
   onAnimate?: () => void;
   onTransition?: () => void;
+  onStitch?: () => void;
   onDownload: () => void;
   onDelete: () => void;
   onPurge: () => void;
@@ -37,11 +40,14 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
   canUseAsRef,
   canAnimate,
   canTransition,
+  canStitch = false,
+  stitching = false,
   onClear,
   onSelectAllToggle,
   onUseAsRef,
   onAnimate,
   onTransition,
+  onStitch,
   onDownload,
   onDelete,
   onPurge,
@@ -139,6 +145,19 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
               </Button>
             )}
 
+            {canStitch && onStitch && (
+              <Button
+                size="small"
+                variant="contained"
+                color="info"
+                disabled={stitching}
+                startIcon={<MovieIcon />}
+                onClick={onStitch}
+              >
+                {stitching ? "Stitching..." : `Stitch ${selectedCount} Clips`}
+              </Button>
+            )}
+
             <Tooltip title="Download selected">
               <IconButton onClick={onDownload} aria-label="Download selected">
                 <DownloadIcon />
@@ -231,6 +250,18 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
               onClick={onTransition}
             >
               Transition
+            </Button>
+          )}
+
+          {canStitch && onStitch && (
+            <Button
+              size="small"
+              color="info"
+              disabled={stitching}
+              startIcon={<MovieIcon />}
+              onClick={onStitch}
+            >
+              {stitching ? "Stitching..." : "Stitch"}
             </Button>
           )}
 

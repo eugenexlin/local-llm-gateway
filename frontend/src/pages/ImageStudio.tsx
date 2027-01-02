@@ -26,14 +26,18 @@ import { useGalleryFeed, type GallerySnackbar } from "../hooks/useGalleryFeed";
 import { useServerImageJobs } from "../hooks/useServerImageJobs";
 import { useServerVideoJobs } from "../hooks/useServerVideoJobs";
 import { useStudioDraft } from "../hooks/useStudioDraft";
-import type { VideoJobSnapshot } from "../hooks/useVideoApi";
+import {
+  captureVideoLastFrame,
+  stitchVideosRequest,
+  type VideoJobSnapshot,
+} from "../hooks/useVideoApi";
 import { resolveSteps } from "../utils/imageModelPresets";
 import {
   getModelCapabilityValidationError,
   pickEditCapableModel,
 } from "../utils/imageModelCapabilities";
 import { readFileAsUploadItem, triggerAssetDownload } from "../utils/studioFileUtils";
-import { estimateImageRuntime, estimateVideoRuntime } from "../utils/runtimeEstimator";
+import { useMediaRuntimeEstimate } from "../utils/runtimeEstimator";
 import { computeMatchedVideoDimensions } from "../components/images/studioTools";
 import GalleryView from "../components/images/GalleryView";
 import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
@@ -89,6 +93,8 @@ const ImageStudio: React.FC = () => {
   const [mediaFilter, setMediaFilter] = useState<GalleryMediaFilter>("all");
   const [sheetTab, setSheetTab] = useState<GenerateSheetTab>("image");
   const [videoForm, setVideoForm] = useState<VideoDraftState>(DEFAULT_VIDEO_DRAFT);
+  const [stitchingVideos, setStitchingVideos] = useState(false);
+  const [timingRefreshKey, setTimingRefreshKey] = useState(0);
 
   // Auto-select default video model (distilled LTX-2.5 preferred) when video models load
   useEffect(() => {
@@ -180,6 +186,7 @@ const ImageStudio: React.FC = () => {
     async (job: ImageJobSnapshot) => {
       const targetAsset = job.assets[job.assets.length - 1];
       const targetId = targetAsset?.assetId;
+      setTimingRefreshKey((k) => k + 1);
       if (feed.trashTabRef.current) feed.setTrashTab(false);
       const fresh = await feed.fetchGallery(0, false, false, true);
 
@@ -220,6 +227,7 @@ const ImageStudio: React.FC = () => {
   const handleVideoJobCompleted = useCallback(
     async (job: VideoJobSnapshot) => {
       const targetId = job.asset?.assetId;
+      setTimingRefreshKey((k) => k + 1);
       if (feed.trashTabRef.current) feed.setTrashTab(false);
       if (mediaFilter === "image") setMediaFilter("all");
       const fresh = await feed.fetchGallery(0, false, false, true);
@@ -534,6 +542,78 @@ const ImageStudio: React.FC = () => {
     [],
   );
 
+  const openExtendForVideo = useCallback(
+    async (videoAsset: GalleryAsset) => {
+      try {
+        const frame = await captureVideoLastFrame(videoAsset.url);
+        const m = videoAsset.metadata || {};
+        setVideoForm((prev) => {
+          const step = prev.twoStage ? 64 : 32;
+          const area = prev.twoStage ? 1024 * 640 : 768 * 512;
+          const maxD = prev.twoStage ? 1536 : 1280;
+          const matched = computeMatchedVideoDimensions(
+            frame.width,
+            frame.height,
+            step,
+            area,
+            maxD,
+          );
+          return {
+            ...prev,
+            mode: "i2v",
+            sizeMode: "match_ref",
+            width: matched.width,
+            height: matched.height,
+            prompt: typeof m.prompt === "string" ? m.prompt : prev.prompt,
+            fps: typeof m.fps === "number" ? m.fps : prev.fps,
+            enableAudio: typeof m.has_audio === "boolean" ? m.has_audio : prev.enableAudio,
+            startKeyframe: {
+              dataUrl: frame.dataUrl,
+              previewUrl: frame.dataUrl,
+              label: `Last frame (${videoAsset.assetId.slice(0, 8)})`,
+              width: frame.width,
+              height: frame.height,
+            },
+          };
+        });
+        setSheetTab("video");
+        setDrawerOpen(true);
+      } catch (err) {
+        setSnackbar({
+          message: err instanceof Error ? err.message : "Could not capture last frame.",
+        });
+      }
+    },
+    [],
+  );
+
+  const handleStitchVideos = useCallback(
+    async (clips: GalleryAsset[]) => {
+      if (clips.length < 2 || stitchingVideos) return;
+      setStitchingVideos(true);
+      try {
+        const ordered = [...clips].sort((a, b) => a.createdAt - b.createdAt);
+        const stitched = await stitchVideosRequest(ordered.map((c) => c.assetId));
+        if (mediaFilter === "image") setMediaFilter("all");
+        await feed.fetchGallery(0, false, false, true);
+        setSnackbar({
+          message: `Stitched ${ordered.length} clips`,
+          actionLabel: "Watch",
+          onAction: () => {
+            navigate(`/gallery/view/${stitched.assetId}`, { state: { fromGallery: true } });
+          },
+        });
+      } catch (err) {
+        setSnackbar({
+          message: err instanceof Error ? err.message : "Failed to stitch clips",
+        });
+      } finally {
+        setStitchingVideos(false);
+      }
+    },
+    [feed, mediaFilter, navigate, stitchingVideos],
+  );
+
   const applyVideoAssetMetadata = useCallback(
     (asset: GalleryAsset) => {
       const m = asset.metadata || {};
@@ -780,6 +860,36 @@ const ImageStudio: React.FC = () => {
     feed.viewerIndex !== null ? feed.assets[feed.viewerIndex] ?? null : null;
   const isViewing = activeViewerAsset != null;
 
+  const imageEstimate = useMediaRuntimeEstimate({
+    enabled: drawerOpen && sheetTab === "image" && Boolean(draft.model),
+    kind: "image",
+    model: draft.model,
+    width:
+      draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
+        ? draft.refImages[0]?.width || draft.width
+        : draft.width,
+    height:
+      draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
+        ? draft.refImages[0]?.height || draft.height
+        : draft.height,
+    steps: draft.advanced ? draft.steps : resolveSteps(draft.model, "standard"),
+    batchCount: !draft.advanced || draft.randomize ? draft.batchCount : 1,
+    refreshKey: timingRefreshKey,
+  });
+
+  const videoEstimate = useMediaRuntimeEstimate({
+    enabled: drawerOpen && sheetTab === "video" && Boolean(videoForm.model),
+    kind: "video",
+    model: videoForm.model,
+    width: videoForm.width,
+    height: videoForm.height,
+    numFrames: videoForm.numFrames,
+    steps: videoForm.steps.trim() ? Number(videoForm.steps) : undefined,
+    twoStage: videoForm.twoStage,
+    hasAudio: videoForm.enableAudio,
+    refreshKey: timingRefreshKey,
+  });
+
   // Render Reference Mask Editor in-flow inside MainLayout (matching PhotoEditorPage)
   // so it honors the left sidebar and unmounts the heavy gallery DOM/listeners while painting.
   if (maskEditorOpen && maskSourceUrl) {
@@ -897,6 +1007,8 @@ const ImageStudio: React.FC = () => {
         }}
         onAnimateSelected={videoModels.length > 0 ? openAnimateForPhoto : undefined}
         onTransitionSelected={videoModels.length > 0 ? openTransitionForPhotos : undefined}
+        onStitchSelected={(clips) => void handleStitchVideos(clips)}
+        stitching={stitchingVideos}
         onDownloadAssets={(list) =>
           list.forEach((a, idx) => window.setTimeout(() => triggerAssetDownload(a), idx * 140))
         }
@@ -909,8 +1021,17 @@ const ImageStudio: React.FC = () => {
         onOpenGenerate={() => {
           draft.setRefImages([]);
           draft.setPaintedMaskDataUrl(null);
+          setSheetTab("image");
           setDrawerOpen(true);
         }}
+        onOpenGenerateVideo={
+          videoModels.length > 0
+            ? () => {
+                setSheetTab("video");
+                setDrawerOpen(true);
+              }
+            : undefined
+        }
         onStartEditFlow={() => {
           feed.setTrashTab(false);
           setDrawerOpen(false);
@@ -956,38 +1077,8 @@ const ImageStudio: React.FC = () => {
         }}
         onGenerateVideo={() => void handleGenerateVideo()}
         onCancelVideo={() => void handleCancelVideoJob()}
-        imageEstimate={
-          draft.model
-            ? estimateImageRuntime({
-                model: draft.model,
-                width:
-                  draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
-                    ? draft.refImages[0]?.width || draft.width
-                    : draft.width,
-                height:
-                  draft.refImages.length > 0 && draft.editSizeMode === "match_ref"
-                    ? draft.refImages[0]?.height || draft.height
-                    : draft.height,
-                steps: draft.advanced ? draft.steps : resolveSteps(draft.model, "standard"),
-                batchCount: !draft.advanced || draft.randomize ? draft.batchCount : 1,
-                historyAssets: feed.assets,
-              })
-            : null
-        }
-        videoEstimate={
-          videoForm.model
-            ? estimateVideoRuntime({
-                model: videoForm.model,
-                width: videoForm.width,
-                height: videoForm.height,
-                numFrames: videoForm.numFrames,
-                steps: videoForm.steps.trim() ? Number(videoForm.steps) : undefined,
-                enableAudio: videoForm.enableAudio,
-                twoStage: videoForm.twoStage,
-                historyAssets: feed.assets,
-              })
-            : null
-        }
+        imageEstimate={imageEstimate}
+        videoEstimate={videoEstimate}
         imageModels={imageModels}
         loras={loras}
         model={draft.model}
@@ -1087,6 +1178,14 @@ const ImageStudio: React.FC = () => {
               ? (asset) => {
                   closeViewer();
                   openAnimateForPhoto(asset);
+                }
+              : undefined
+          }
+          onExtendVideoAsset={
+            videoModels.length > 0
+              ? (asset) => {
+                  closeViewer();
+                  void openExtendForVideo(asset);
                 }
               : undefined
           }

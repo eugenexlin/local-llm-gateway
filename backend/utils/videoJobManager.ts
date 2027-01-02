@@ -5,6 +5,7 @@ import {
   registerRequest,
 } from "./requestRegistry";
 import { saveMediaAsset } from "./mediaStore";
+import { recordMediaTiming } from "./mediaTimingStore";
 import { extractUpstreamErrorMessage } from "./imageJobManager";
 
 export type VideoJobMode = "t2v" | "i2v" | "transition";
@@ -225,12 +226,14 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
         if (input.endStrength !== undefined) body.end_strength = input.endStrength;
       }
 
+      const tStart = Date.now();
       const { statusCode, json } = await input.executeUpstream(
         "/videos/generations",
         body,
         gatewayRequestId,
         job.abortController.signal,
       );
+      const wallMs = Date.now() - tStart;
 
       if (job.cancelled || job.abortController.signal.aborted) {
         job.status = "cancelled";
@@ -257,25 +260,48 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
           ? json.mime_type
           : "video/mp4";
 
+      const finalW = json.width ?? input.width;
+      const finalH = json.height ?? input.height;
+      const finalFrames = json.num_frames ?? input.numFrames;
+      const finalAudio = json.has_audio ?? input.enableAudio;
+      const reportedTotal =
+        typeof json.timings_ms?.total === "number" && json.timings_ms.total > 100
+          ? json.timings_ms.total
+          : wallMs;
+      recordMediaTiming({
+        kind: "video",
+        serverKey: input.baseUrl,
+        model: input.modelName,
+        width: finalW,
+        height: finalH,
+        numFrames: finalFrames,
+        steps: input.steps,
+        twoStage: Boolean(input.twoStage),
+        hasAudio: Boolean(finalAudio),
+        totalMs: reportedTotal,
+        ditMs: typeof json.timings_ms?.dit_denoise === "number" ? json.timings_ms.dit_denoise : undefined,
+        vaeMs: typeof json.timings_ms?.video_decode === "number" ? json.timings_ms.video_decode : undefined,
+      });
+
       const saved = saveMediaAsset({
         userId: input.userId,
         conversationId: null,
         kind: "video",
         mimeType,
         data: buf,
-        width: json.width ?? input.width,
-        height: json.height ?? input.height,
+        width: finalW,
+        height: finalH,
         metadata: {
           mode: input.mode,
           prompt: input.prompt,
           ...(input.negativePrompt ? { negative_prompt: input.negativePrompt } : {}),
           model: json.model || input.modelName,
-          num_frames: json.num_frames ?? input.numFrames,
+          num_frames: finalFrames,
           fps: json.fps ?? input.fps,
           duration_sec: Number(
-            (((json.num_frames ?? input.numFrames) || 1) / ((json.fps ?? input.fps) || 24)).toFixed(2),
+            ((finalFrames || 1) / ((json.fps ?? input.fps) || 24)).toFixed(2),
           ),
-          has_audio: json.has_audio ?? input.enableAudio,
+          has_audio: finalAudio,
           two_stage: Boolean(input.twoStage),
           steps: input.steps,
           guidance_scale: input.guidanceScale,

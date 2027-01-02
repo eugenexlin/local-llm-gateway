@@ -15,6 +15,7 @@ import AutoFixNormalIcon from "@mui/icons-material/AutoFixNormal";
 import DeleteForeverIcon from "@mui/icons-material/DeleteForever";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
+import FastForwardIcon from "@mui/icons-material/FastForward";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import MovieIcon from "@mui/icons-material/Movie";
@@ -33,6 +34,7 @@ interface PhotoViewerTopBarProps {
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
   onAnimateAsset?: (asset: GalleryAsset) => void;
+  onExtendVideoAsset?: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onDownload: (asset: GalleryAsset) => void;
   onToggleInfo: () => void;
@@ -61,6 +63,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   onPhotoToolsAsset,
   onEditAsset,
   onAnimateAsset,
+  onExtendVideoAsset,
   onReuseParams,
   onDownload,
   onToggleInfo,
@@ -156,6 +159,17 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                 aria-label="Animate into video"
               >
                 <MovieIcon />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isVideo && onExtendVideoAsset && (
+            <Tooltip title="Continue clip from last frame">
+              <IconButton
+                onClick={() => onExtendVideoAsset(asset)}
+                sx={{ color: "#fff" }}
+                aria-label="Continue clip from last frame"
+              >
+                <FastForwardIcon />
               </IconButton>
             </Tooltip>
           )}
@@ -280,6 +294,19 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                   <MovieIcon fontSize="small" />
                 </ListItemIcon>
                 <ListItemText primary="Animate into video" />
+              </MenuItem>
+            )}
+            {!isDeleted && isVideo && onExtendVideoAsset && (
+              <MenuItem
+                onClick={() => {
+                  setMoreAnchor(null);
+                  onExtendVideoAsset(asset);
+                }}
+              >
+                <ListItemIcon>
+                  <FastForwardIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText primary="Continue clip from last frame" />
               </MenuItem>
             )}
             {!isDeleted && (hasPrompt || isVideo) && (

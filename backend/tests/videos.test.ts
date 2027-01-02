@@ -85,6 +85,11 @@ jest.mock("../utils/serverHealth", () => {
           audio_generation: true,
         },
       },
+      "qwen-chat": {
+        id: "qwen-chat",
+        configuredName: "qwen-chat",
+        type: "chat",
+      },
     })),
   };
 });
@@ -104,7 +109,10 @@ jest.mock("../config", () => ({
   getServers: jest.fn(() => [
     {
       name: "Local",
-      models: [{ name: "ltx-2.5", url: `http://127.0.0.1:${UPSTREAM_PORT}/v1` }],
+      models: [
+        { name: "ltx-2.5", url: `http://127.0.0.1:${UPSTREAM_PORT}/v1` },
+        { name: "qwen-chat", url: `http://127.0.0.1:${UPSTREAM_PORT}/v1` },
+      ],
     },
   ]),
 }));
@@ -115,6 +123,10 @@ import * as mediaStore from "../utils/mediaStore";
 import { extractModelMetadata } from "../utils/serverHealth";
 import { clearVideoJobs } from "../utils/videoJobManager";
 import { clearRequestRegistry } from "../utils/requestRegistry";
+import {
+  clearMediaTimingsForTests,
+  recordMediaTiming,
+} from "../utils/mediaTimingStore";
 
 let lastUpstreamBody: any = null;
 let upstreamDelayMs = 0;
@@ -181,6 +193,21 @@ describe("Video Generation Routes, Jobs & HTTP Range Streaming", () => {
           lastUpstreamBody = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
           const reply = () => {
             res.writeHead(200, { "Content-Type": "application/json" });
+            if (req.url?.includes("/chat/completions")) {
+              res.end(
+                JSON.stringify({
+                  choices: [
+                    {
+                      message: {
+                        content:
+                          "<think>expand shot</think>A golden retriever bounds along wet coastal sand at golden hour as waves roll in with soft ocean surf.",
+                      },
+                    },
+                  ],
+                }),
+              );
+              return;
+            }
             res.end(
               JSON.stringify({
                 created: 1700000000,
@@ -235,6 +262,7 @@ describe("Video Generation Routes, Jobs & HTTP Range Streaming", () => {
     jest.clearAllMocks();
     clearVideoJobs();
     clearRequestRegistry();
+    clearMediaTimingsForTests();
     savedRecords.clear();
     lastUpstreamBody = null;
     upstreamDelayMs = 0;
@@ -369,6 +397,76 @@ describe("Video Generation Routes, Jobs & HTTP Range Streaming", () => {
     expect(lastUpstreamBody.width).toBe(1280);
     expect(lastUpstreamBody.height).toBe(768);
     expect(lastUpstreamBody.two_stage).toBe(true);
+  });
+
+  it("enhances a short video prompt via the local chat LLM and strips think blocks", async () => {
+    const res = await requestJson("POST", "/api/videos/enhance-prompt", {
+      prompt: "dog on beach",
+      mode: "t2v",
+      audio: true,
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.modelUsed).toBe("qwen-chat");
+    expect(res.json.enhancedPrompt).toBe(
+      "A golden retriever bounds along wet coastal sand at golden hour as waves roll in with soft ocean surf.",
+    );
+  });
+
+  it("tracks server-keyed rolling-3 media timings and returns unknown on first run", async () => {
+    // 1. Before any run -> unknown (no invented guess)
+    const unknownRes = await requestJson(
+      "GET",
+      "/api/media/estimate?kind=video&model=ltx-2.5&width=768&height=512&num_frames=49&two_stage=false&audio=true",
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(unknownRes.json.known).toBe(false);
+    expect(unknownRes.json.label).toBe("Est. unknown (first run)");
+
+    // 2. Record 4 runs on server A -> rolling window of last 3 (20s, 30s, 40s -> avg 30s, dropping 100s)
+    const serverA = `http://127.0.0.1:${UPSTREAM_PORT}/v1`;
+    for (const ms of [100_000, 20_000, 30_000, 40_000]) {
+      recordMediaTiming({
+        kind: "video",
+        serverKey: serverA,
+        model: "ltx-2.5",
+        width: 768,
+        height: 512,
+        numFrames: 49,
+        steps: 8,
+        twoStage: false,
+        hasAudio: true,
+        totalMs: ms,
+      });
+    }
+    const exactRes = await requestJson(
+      "GET",
+      "/api/media/estimate?kind=video&model=ltx-2.5&width=768&height=512&num_frames=49&two_stage=false&audio=true",
+    );
+    expect(exactRes.status).toBe(200);
+    expect(exactRes.json.known).toBe(true);
+    expect(exactRes.json.exact).toBe(true);
+    expect(exactRes.json.sampleCount).toBe(3);
+    expect(Math.round(exactRes.json.seconds)).toBe(30);
+    expect(exactRes.json.label).toBe("Est. ~30s");
+
+    // 3. Different server_key for same model remains isolated (unknown!)
+    const otherServerRes = await requestJson(
+      "GET",
+      "/api/media/estimate?kind=video&model=ltx-2.5&server_key=http://other-rig:8080/v1&width=768&height=512&num_frames=49",
+    );
+    expect(otherServerRes.status).toBe(200);
+    expect(otherServerRes.json.known).toBe(false);
+
+    // 4. Different resolution on same server A returns scaled estimate
+    const scaledRes = await requestJson(
+      "GET",
+      "/api/media/estimate?kind=video&model=ltx-2.5&width=1024&height=640&num_frames=49&two_stage=false&audio=true",
+    );
+    expect(scaledRes.status).toBe(200);
+    expect(scaledRes.json.known).toBe(true);
+    expect(scaledRes.json.exact).toBe(false);
+    expect(scaledRes.json.label).toContain("(scaled)");
+    expect(scaledRes.json.seconds).toBeGreaterThan(30);
   });
 
   it("empties only video trash when DELETE /api/videos/trash is called", async () => {

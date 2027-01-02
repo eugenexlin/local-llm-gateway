@@ -12,6 +12,7 @@ import {
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import FileUploadIcon from "@mui/icons-material/FileUpload";
 import ImageIcon from "@mui/icons-material/Image";
+import MovieIcon from "@mui/icons-material/Movie";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { isVideoAsset, type GalleryAsset, type GalleryMediaFilter } from "../../hooks/useImageApi";
 import { groupAssetsByDate } from "../../utils/justifiedLayout";
@@ -52,12 +53,15 @@ export interface GalleryViewProps {
   onUseSelectedAsRef: (assets: GalleryAsset[]) => void;
   onAnimateSelected?: (asset: GalleryAsset) => void;
   onTransitionSelected?: (startAsset: GalleryAsset, endAsset: GalleryAsset) => void;
+  onStitchSelected?: (videoAssets: GalleryAsset[]) => void;
+  stitching?: boolean;
   onDownloadAssets: (assets: GalleryAsset[]) => void;
   onBulkDelete: (assetIds: string[]) => void;
   onBulkPurge: (assetIds: string[]) => void;
   onBulkRestore: (assetIds: string[]) => void;
   onEmptyTrash: () => void;
   onOpenGenerate: () => void;
+  onOpenGenerateVideo?: () => void;
   onStartEditFlow: () => void;
   onUploadFiles: (files: FileList) => void;
   onOpenGuide: () => void;
@@ -92,12 +96,15 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   onUseSelectedAsRef,
   onAnimateSelected,
   onTransitionSelected,
+  onStitchSelected,
+  stitching = false,
   onDownloadAssets,
   onBulkDelete,
   onBulkPurge,
   onBulkRestore,
   onEmptyTrash,
   onOpenGenerate,
+  onOpenGenerateVideo,
   onStartEditFlow,
   onUploadFiles,
   onOpenGuide,
@@ -233,11 +240,18 @@ const GalleryView: React.FC<GalleryViewProps> = ({
     () => selectedAssets.filter((a) => !isVideoAsset(a)),
     [selectedAssets],
   );
+  const selectedVideos = useMemo(
+    () => selectedAssets.filter((a) => isVideoAsset(a)),
+    [selectedAssets],
+  );
   const allSelectedArePhotos =
     selectedAssets.length > 0 && selectedPhotos.length === selectedAssets.length;
+  const allSelectedAreVideos =
+    selectedAssets.length > 0 && selectedVideos.length === selectedAssets.length;
   const canUseAsRef = !trashTab && allSelectedArePhotos && selectedPhotos.length <= 4;
   const canAnimate = !trashTab && hasVideoModels && allSelectedArePhotos && selectedPhotos.length === 1;
   const canTransition = !trashTab && hasVideoModels && allSelectedArePhotos && selectedPhotos.length === 2;
+  const canStitch = !trashTab && allSelectedAreVideos && selectedVideos.length >= 2 && selectedVideos.length <= 8;
 
   const allSelected =
     orderedAssets.length > 0 && selection.selected.size === orderedAssets.length;
@@ -288,6 +302,8 @@ const GalleryView: React.FC<GalleryViewProps> = ({
         canUseAsRef={canUseAsRef}
         canAnimate={canAnimate}
         canTransition={canTransition}
+        canStitch={canStitch}
+        stitching={stitching}
         onClear={selection.clearSelection}
         onSelectAllToggle={() => (allSelected ? selection.clearSelection() : selection.selectAll())}
         onUseAsRef={() => {
@@ -307,6 +323,16 @@ const GalleryView: React.FC<GalleryViewProps> = ({
             ? () => {
                 if (selectedPhotos[0] && selectedPhotos[1]) {
                   onTransitionSelected(selectedPhotos[0], selectedPhotos[1]);
+                }
+                selection.clearSelection();
+              }
+            : undefined
+        }
+        onStitch={
+          onStitchSelected
+            ? () => {
+                if (selectedVideos.length >= 2) {
+                  onStitchSelected(selectedVideos);
                 }
                 selection.clearSelection();
               }
@@ -461,31 +487,68 @@ const GalleryView: React.FC<GalleryViewProps> = ({
               gap: 1.5,
             }}
           >
-            <ImageIcon sx={{ fontSize: 48, opacity: 0.25 }} />
+            {mediaFilter === "video" ? (
+              <MovieIcon sx={{ fontSize: 48, opacity: 0.25 }} />
+            ) : (
+              <ImageIcon sx={{ fontSize: 48, opacity: 0.25 }} />
+            )}
             <Typography variant="subtitle1" color="text.secondary" sx={{ fontWeight: 500 }}>
               {searchQuery
-                ? "No matching images found"
+                ? mediaFilter === "video"
+                  ? "No matching videos found"
+                  : mediaFilter === "image"
+                    ? "No matching photos found"
+                    : "No matching items found"
                 : trashTab
                   ? "Trash is empty"
-                  : "No images yet"}
+                  : mediaFilter === "video"
+                    ? "No videos yet"
+                    : mediaFilter === "image"
+                      ? "No photos yet"
+                      : "No media yet"}
             </Typography>
             {!trashTab && !searchQuery && (
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", justifyContent: "center" }}>
-                <Button
-                  variant="contained"
-                  color="primary"
-                  startIcon={<AutoAwesomeIcon />}
-                  onClick={onOpenGenerate}
-                >
-                  Generate image
-                </Button>
-                <Button
-                  variant="outlined"
-                  startIcon={<FileUploadIcon />}
-                  onClick={() => uploadInputRef.current?.click()}
-                >
-                  Upload photo
-                </Button>
+                {mediaFilter === "video" ? (
+                  hasVideoModels && onOpenGenerateVideo && (
+                    <Button
+                      variant="contained"
+                      color="info"
+                      startIcon={<MovieIcon />}
+                      onClick={onOpenGenerateVideo}
+                    >
+                      Generate video
+                    </Button>
+                  )
+                ) : (
+                  <>
+                    <Button
+                      variant="contained"
+                      color="primary"
+                      startIcon={<AutoAwesomeIcon />}
+                      onClick={onOpenGenerate}
+                    >
+                      Generate image
+                    </Button>
+                    {mediaFilter === "all" && hasVideoModels && onOpenGenerateVideo && (
+                      <Button
+                        variant="outlined"
+                        color="info"
+                        startIcon={<MovieIcon />}
+                        onClick={onOpenGenerateVideo}
+                      >
+                        Generate video
+                      </Button>
+                    )}
+                    <Button
+                      variant="outlined"
+                      startIcon={<FileUploadIcon />}
+                      onClick={() => uploadInputRef.current?.click()}
+                    >
+                      Upload photo
+                    </Button>
+                  </>
+                )}
               </Box>
             )}
           </Box>

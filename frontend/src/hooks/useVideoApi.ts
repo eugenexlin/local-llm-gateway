@@ -203,3 +203,97 @@ export async function fetchGalleryImages(limit = 60): Promise<GalleryImageItem[]
   const data = await parseJsonOrThrow<{ assets: GalleryImageItem[] }>(res);
   return data.assets || [];
 }
+
+export async function enhanceVideoPromptRequest(payload: {
+  prompt: string;
+  mode: VideoJobMode;
+  audio: boolean;
+  chatModel?: string;
+}): Promise<{ enhancedPrompt: string; modelUsed: string }> {
+  const res = await fetch("/api/videos/enhance-prompt", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<{ enhancedPrompt: string; modelUsed: string }>(res);
+}
+
+export async function stitchVideosRequest(
+  assetIds: string[],
+): Promise<VideoAsset> {
+  const res = await fetch("/api/videos/stitch", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ assetIds }),
+  });
+  const data = await parseJsonOrThrow<{ asset: VideoAsset }>(res);
+  return data.asset;
+}
+
+export function captureVideoLastFrame(
+  videoUrl: string,
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.crossOrigin = "use-credentials";
+
+    let settled = false;
+    const cleanup = () => {
+      video.removeAttribute("src");
+      video.load();
+    };
+    const fail = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(msg));
+    };
+
+    const timer = window.setTimeout(() => fail("Timed out reading video frame."), 12000);
+
+    video.onloadedmetadata = () => {
+      const targetTime =
+        Number.isFinite(video.duration) && video.duration > 0.08
+          ? Math.max(0, video.duration - 0.04)
+          : 0;
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        video.currentTime = 0;
+      }
+    };
+
+    video.onseeked = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      const w = video.videoWidth || 768;
+      const h = video.videoHeight || 512;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        cleanup();
+        reject(new Error("Canvas 2D context unavailable."));
+        return;
+      }
+      ctx.drawImage(video, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL("image/png");
+      cleanup();
+      resolve({ dataUrl, width: w, height: h });
+    };
+
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      fail("Failed to load video for frame capture.");
+    };
+
+    video.src = videoUrl;
+  });
+}

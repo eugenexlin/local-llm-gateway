@@ -9,6 +9,7 @@ import {
   MediaAssetKind,
   saveMediaAsset,
 } from "../utils/mediaStore";
+import { estimateMediaRuntime } from "../utils/mediaTimingStore";
 import { ensureThumbnail } from "../utils/thumbnailer";
 import {
   detectImageDimensions,
@@ -40,6 +41,39 @@ const getParamString = (value: string | string[] | undefined): string => {
   if (Array.isArray(value)) return value[0] || "";
   return value || "";
 };
+
+router.get("/estimate", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const kindRaw = getQueryString(req.query.kind);
+    const kind = kindRaw === "video" ? "video" : "image";
+    const model = getQueryString(req.query.model) || "";
+    const width = parseInt(getQueryString(req.query.width) || "0", 10);
+    const height = parseInt(getQueryString(req.query.height) || "0", 10);
+    const numFrames = parseInt(getQueryString(req.query.num_frames) || "0", 10) || undefined;
+    const steps = parseInt(getQueryString(req.query.steps) || "0", 10) || undefined;
+    const twoStage = getQueryString(req.query.two_stage) === "true";
+    const hasAudio = getQueryString(req.query.audio) !== "false";
+    const batchCount = parseInt(getQueryString(req.query.batch_count) || "1", 10) || 1;
+    const serverKey = getQueryString(req.query.server_key);
+
+    const estimate = estimateMediaRuntime({
+      kind,
+      model,
+      serverKey,
+      width,
+      height,
+      numFrames,
+      steps,
+      twoStage,
+      hasAudio,
+      batchCount,
+    });
+    return res.json(estimate);
+  } catch (error) {
+    console.error("Error computing media runtime estimate:", error);
+    return res.status(500).json({ error: "Failed to compute runtime estimate" });
+  }
+});
 
 router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
   try {

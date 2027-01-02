@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Alert,
   Box,
   Button,
   Chip,
+  CircularProgress,
   Collapse,
   FormControl,
   FormControlLabel,
@@ -19,14 +20,20 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import ClearIcon from "@mui/icons-material/Clear";
 import CollectionsIcon from "@mui/icons-material/Collections";
 import HighQualityIcon from "@mui/icons-material/HighQuality";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
+import UndoIcon from "@mui/icons-material/Undo";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import type { ModelConfig } from "../../types/metrics";
-import type { KeyframeSelection, VideoJobMode } from "../../hooks/useVideoApi";
+import {
+  enhanceVideoPromptRequest,
+  type KeyframeSelection,
+  type VideoJobMode,
+} from "../../hooks/useVideoApi";
 import ModeSegmentedToggle from "./ModeSegmentedToggle";
 import SizeSelectorControl from "./SizeSelectorControl";
 import {
@@ -237,6 +244,31 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
   onPickKeyframeFromGallery,
 }) => {
   const selectedModel = videoModels.find((m) => m.name === form.model);
+  const isDevModel = (form.model || "").toLowerCase().includes("dev");
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhanceError, setEnhanceError] = useState<string | null>(null);
+  const [previousPrompt, setPreviousPrompt] = useState<string | null>(null);
+
+  const handleEnhancePrompt = async () => {
+    const raw = form.prompt.trim();
+    if (!raw || enhancing) return;
+    setEnhancing(true);
+    setEnhanceError(null);
+    try {
+      const res = await enhanceVideoPromptRequest({
+        prompt: raw,
+        mode: form.mode,
+        audio: form.enableAudio,
+      });
+      setPreviousPrompt(raw);
+      onChange({ prompt: res.enhancedPrompt });
+    } catch (err) {
+      setEnhanceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
   const dimStep = form.twoStage ? 64 : 32;
   const maxDim = form.twoStage ? 1536 : 1280;
   const targetArea = form.twoStage ? 1024 * 640 : 768 * 512;
@@ -319,18 +351,64 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
         <ToggleButton value="transition">Start -&gt; End</ToggleButton>
       </ToggleButtonGroup>
 
-      {/* Prompt */}
-      <TextField
-        multiline
-        minRows={3}
-        maxRows={6}
-        fullWidth
-        disabled={disabled}
-        label={form.mode === "t2v" ? "Prompt" : "Motion & Audio Prompt (optional)"}
-        placeholder={promptPlaceholder}
-        value={form.prompt}
-        onChange={(e) => onChange({ prompt: e.target.value })}
-      />
+      {/* Prompt + 1-Click LLM Cinematography & Audio Enhancer */}
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+            {form.mode === "t2v" ? "Prompt" : "Motion & Audio Prompt (optional)"}
+          </Typography>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+            {previousPrompt !== null && (
+              <Button
+                size="small"
+                variant="text"
+                color="inherit"
+                startIcon={<UndoIcon sx={{ fontSize: 14 }} />}
+                disabled={disabled || enhancing}
+                onClick={() => {
+                  onChange({ prompt: previousPrompt });
+                  setPreviousPrompt(null);
+                }}
+                sx={{ py: 0.1, px: 0.75, minWidth: 0, textTransform: "none", fontSize: "0.72rem" }}
+              >
+                Undo
+              </Button>
+            )}
+            <Button
+              size="small"
+              variant="outlined"
+              color="info"
+              startIcon={
+                enhancing ? (
+                  <CircularProgress size={12} color="inherit" />
+                ) : (
+                  <AutoAwesomeIcon sx={{ fontSize: 14 }} />
+                )
+              }
+              disabled={disabled || enhancing || !form.prompt.trim()}
+              onClick={() => void handleEnhancePrompt()}
+              sx={{ py: 0.15, px: 1, minWidth: 0, textTransform: "none", fontSize: "0.72rem" }}
+            >
+              {enhancing ? "Enhancing..." : "Enhance"}
+            </Button>
+          </Box>
+        </Box>
+        <TextField
+          multiline
+          minRows={3}
+          maxRows={6}
+          fullWidth
+          disabled={disabled || enhancing}
+          placeholder={promptPlaceholder}
+          value={form.prompt}
+          onChange={(e) => onChange({ prompt: e.target.value })}
+        />
+        {enhanceError && (
+          <Typography variant="caption" color="error.main">
+            {enhanceError}
+          </Typography>
+        )}
+      </Box>
 
       {/* Video Model */}
       <FormControl size="small" fullWidth disabled={disabled || videoModels.length === 0}>
@@ -350,6 +428,13 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
 
       {selectedModel?.capabilities && (
         <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", mt: -1 }}>
+          <Chip
+            size="small"
+            label={isDevModel ? "Dev · 30-step CFG" : "Distilled · 8-step Fast"}
+            color={isDevModel ? "secondary" : "primary"}
+            variant="outlined"
+            sx={{ height: 20, fontSize: "0.66rem" }}
+          />
           {selectedModel.capabilities.text_to_video && (
             <Chip size="small" label="T2V" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
           )}
@@ -598,7 +683,9 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
                   2-Stage HD Upscale (x2)
                 </Typography>
                 <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.68rem" }}>
-                  Faster half-res motion pass -&gt; learned 2x upscale -&gt; 3-step HD refine
+                  {isDevModel
+                    ? "Half-res 30-step CFG -> learned 2x upscale -> 8-step HD refine"
+                    : "Faster half-res motion pass -> learned 2x upscale -> 3-step HD refine"}
                 </Typography>
               </Box>
             </Box>
@@ -637,8 +724,8 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
             <TextField
               size="small"
               type="number"
-              label="Steps (blank = default)"
-              placeholder="8 or 30"
+              label={`Steps (default ${isDevModel ? "30" : "8"})`}
+              placeholder={isDevModel ? "30" : "8"}
               disabled={disabled}
               value={form.steps}
               onChange={(e) => onChange({ steps: e.target.value })}
@@ -646,8 +733,8 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
             <TextField
               size="small"
               type="number"
-              label="Guidance Scale"
-              placeholder="1.0 or 3.0"
+              label={`Guidance (default ${isDevModel ? "3.0" : "1.0"})`}
+              placeholder={isDevModel ? "3.0" : "1.0"}
               inputProps={{ step: 0.1 }}
               disabled={disabled}
               value={form.guidanceScale}
