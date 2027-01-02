@@ -29,6 +29,8 @@ import { useStudioDraft } from "../hooks/useStudioDraft";
 import {
   captureVideoLastFrame,
   stitchVideosRequest,
+  trimVideoRequest,
+  type StitchTransitionMode,
   type VideoJobSnapshot,
 } from "../hooks/useVideoApi";
 import { resolveSteps } from "../utils/imageModelPresets";
@@ -48,6 +50,11 @@ import { DEFAULT_VIDEO_DRAFT, type VideoDraftState } from "../components/images/
 import type { RefImageItem } from "../components/images/studioTools";
 import MaskEditorScreen from "../components/images/MaskEditorScreen";
 import StudioGuideDialog from "../components/images/StudioGuideDialog";
+import {
+  StitchClipsDialog,
+  TrimContinueDialog,
+  type VideoPlaybackCapture,
+} from "../components/images/VideoClipDialogs";
 import type { ShimmerPlaceholder } from "../components/images/GalleryDateSection";
 
 const ImageStudio: React.FC = () => {
@@ -94,6 +101,13 @@ const ImageStudio: React.FC = () => {
   const [sheetTab, setSheetTab] = useState<GenerateSheetTab>("image");
   const [videoForm, setVideoForm] = useState<VideoDraftState>(DEFAULT_VIDEO_DRAFT);
   const [stitchingVideos, setStitchingVideos] = useState(false);
+  const [stitchDialogClips, setStitchDialogClips] = useState<GalleryAsset[] | null>(null);
+  const [trimmingVideo, setTrimmingVideo] = useState(false);
+  const [trimDialogState, setTrimDialogState] = useState<{
+    mode: "continue" | "trim";
+    asset: GalleryAsset;
+    capture: VideoPlaybackCapture;
+  } | null>(null);
   const [timingRefreshKey, setTimingRefreshKey] = useState(0);
 
   // Auto-select default video model (distilled LTX-2.5 preferred) when video models load
@@ -107,7 +121,7 @@ const ImageStudio: React.FC = () => {
 
   const [selectionActive, setSelectionActive] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [pickerTarget, setPickerTarget] = useState<"image-ref" | "video-start" | "video-end" | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<"image-ref" | "video-start" | "video-mid" | "video-end" | null>(null);
   const pickerMode = pickerTarget !== null;
   const [guideOpen, setGuideOpen] = useState(false);
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
@@ -459,6 +473,13 @@ const ImageStudio: React.FC = () => {
                 dataUrl: videoForm.startKeyframe.dataUrl,
               }
             : undefined,
+        mid_image:
+          videoForm.mode !== "t2v" && videoForm.midKeyframe
+            ? {
+                assetId: videoForm.midKeyframe.assetId,
+                dataUrl: videoForm.midKeyframe.dataUrl,
+              }
+            : undefined,
         end_image:
           videoForm.mode === "transition" && videoForm.endKeyframe
             ? {
@@ -467,6 +488,12 @@ const ImageStudio: React.FC = () => {
               }
             : undefined,
         start_strength: videoForm.mode !== "t2v" ? videoForm.startStrength : undefined,
+        mid_frame:
+          videoForm.mode !== "t2v" && videoForm.midKeyframe
+            ? Math.max(1, Math.round((videoForm.numFrames - 1) * (videoForm.midPosPercent / 100)))
+            : undefined,
+        mid_strength:
+          videoForm.mode !== "t2v" && videoForm.midKeyframe ? videoForm.midStrength : undefined,
         end_strength: videoForm.mode === "transition" ? videoForm.endStrength : undefined,
       });
       if (feed.trashTab) feed.setTrashTab(false);
@@ -542,58 +569,171 @@ const ImageStudio: React.FC = () => {
     [],
   );
 
+  const applyContinueFrameToForm = useCallback(
+    (
+      videoAsset: GalleryAsset,
+      frame: { dataUrl: string; width: number; height: number },
+      label: string,
+    ) => {
+      const m = videoAsset.metadata || {};
+      setVideoForm((prev) => {
+        const step = prev.twoStage ? 64 : 32;
+        const area = prev.twoStage ? 1024 * 640 : 768 * 512;
+        const maxD = prev.twoStage ? 1536 : 1280;
+        const matched = computeMatchedVideoDimensions(
+          frame.width,
+          frame.height,
+          step,
+          area,
+          maxD,
+        );
+        return {
+          ...prev,
+          mode: "i2v",
+          sizeMode: "match_ref",
+          width: matched.width,
+          height: matched.height,
+          prompt: typeof m.prompt === "string" ? m.prompt : prev.prompt,
+          fps: typeof m.fps === "number" ? m.fps : prev.fps,
+          enableAudio: typeof m.has_audio === "boolean" ? m.has_audio : prev.enableAudio,
+          startKeyframe: {
+            dataUrl: frame.dataUrl,
+            previewUrl: frame.dataUrl,
+            label,
+            width: frame.width,
+            height: frame.height,
+          },
+        };
+      });
+      setSheetTab("video");
+      setDrawerOpen(true);
+    },
+    [],
+  );
+
   const openExtendForVideo = useCallback(
-    async (videoAsset: GalleryAsset) => {
+    async (videoAsset: GalleryAsset, liveCapture?: VideoPlaybackCapture | null) => {
       try {
+        // If paused mid-clip (away from start/end), offer Trim & Continue from that exact frame!
+        if (
+          liveCapture &&
+          liveCapture.duration > 0.3 &&
+          liveCapture.currentTime > 0.15 &&
+          liveCapture.currentTime < liveCapture.duration - 0.15
+        ) {
+          setTrimDialogState({ mode: "continue", asset: videoAsset, capture: liveCapture });
+          return;
+        }
         const frame = await captureVideoLastFrame(videoAsset.url);
-        const m = videoAsset.metadata || {};
-        setVideoForm((prev) => {
-          const step = prev.twoStage ? 64 : 32;
-          const area = prev.twoStage ? 1024 * 640 : 768 * 512;
-          const maxD = prev.twoStage ? 1536 : 1280;
-          const matched = computeMatchedVideoDimensions(
-            frame.width,
-            frame.height,
-            step,
-            area,
-            maxD,
-          );
-          return {
-            ...prev,
-            mode: "i2v",
-            sizeMode: "match_ref",
-            width: matched.width,
-            height: matched.height,
-            prompt: typeof m.prompt === "string" ? m.prompt : prev.prompt,
-            fps: typeof m.fps === "number" ? m.fps : prev.fps,
-            enableAudio: typeof m.has_audio === "boolean" ? m.has_audio : prev.enableAudio,
-            startKeyframe: {
-              dataUrl: frame.dataUrl,
-              previewUrl: frame.dataUrl,
-              label: `Last frame (${videoAsset.assetId.slice(0, 8)})`,
-              width: frame.width,
-              height: frame.height,
-            },
-          };
-        });
-        setSheetTab("video");
-        setDrawerOpen(true);
+        applyContinueFrameToForm(
+          videoAsset,
+          frame,
+          `Last frame (${videoAsset.assetId.slice(0, 8)})`,
+        );
       } catch (err) {
         setSnackbar({
-          message: err instanceof Error ? err.message : "Could not capture last frame.",
+          message: err instanceof Error ? err.message : "Could not capture video frame.",
+        });
+      }
+    },
+    [applyContinueFrameToForm],
+  );
+
+  const openTrimForVideo = useCallback(
+    async (videoAsset: GalleryAsset, liveCapture?: VideoPlaybackCapture | null) => {
+      try {
+        let cap = liveCapture ?? null;
+        if (!cap) {
+          const frame = await captureVideoLastFrame(videoAsset.url);
+          const metaDur =
+            typeof videoAsset.metadata?.duration_sec === "number"
+              ? videoAsset.metadata.duration_sec
+              : 2.0;
+          cap = {
+            currentTime: metaDur,
+            duration: metaDur,
+            dataUrl: frame.dataUrl,
+            width: frame.width,
+            height: frame.height,
+          };
+        }
+        setTrimDialogState({ mode: "trim", asset: videoAsset, capture: cap });
+      } catch (err) {
+        setSnackbar({
+          message: err instanceof Error ? err.message : "Could not load clip for trimming.",
         });
       }
     },
     [],
   );
 
-  const handleStitchVideos = useCallback(
-    async (clips: GalleryAsset[]) => {
-      if (clips.length < 2 || stitchingVideos) return;
+  const handleConfirmTrimDialog = useCallback(
+    async (opts: {
+      startSec: number;
+      endSec: number;
+      excludeAudio: boolean;
+      continueAfter: boolean;
+      endFrameDataUrl: string;
+    }) => {
+      if (!trimDialogState || trimmingVideo) return;
+      const { asset, capture } = trimDialogState;
+      setTrimmingVideo(true);
+      try {
+        const trimmed = await trimVideoRequest(asset.assetId, {
+          startSec: opts.startSec,
+          endSec: opts.endSec,
+          excludeAudio: opts.excludeAudio,
+        });
+        if (mediaFilter === "image") setMediaFilter("all");
+        await feed.fetchGallery(0, false, false, true);
+        setTrimDialogState(null);
+        if (opts.continueAfter) {
+          applyContinueFrameToForm(
+            asset,
+            {
+              dataUrl: opts.endFrameDataUrl || capture.dataUrl,
+              width: capture.width,
+              height: capture.height,
+            },
+            `Frame @ ${opts.endSec.toFixed(2)}s (${trimmed.assetId.slice(0, 8)})`,
+          );
+          setSnackbar({ message: `Saved trimmed clip (${opts.startSec.toFixed(2)}-${opts.endSec.toFixed(2)}s) to Gallery` });
+        } else {
+          setSnackbar({
+            message: `Saved trimmed clip (${opts.startSec.toFixed(1)}-${opts.endSec.toFixed(1)}s)`,
+            actionLabel: "Watch",
+            onAction: () => {
+              navigate(`/gallery/view/${trimmed.assetId}`, { state: { fromGallery: true } });
+            },
+          });
+        }
+      } catch (err) {
+        setSnackbar({
+          message: err instanceof Error ? err.message : "Failed to trim video",
+        });
+      } finally {
+        setTrimmingVideo(false);
+      }
+    },
+    [applyContinueFrameToForm, feed, mediaFilter, navigate, trimDialogState, trimmingVideo],
+  );
+
+  const handleConfirmStitch = useCallback(
+    async (opts: {
+      transition: StitchTransitionMode;
+      excludeAudio: boolean;
+      trimDuplicateFrames: boolean;
+    }) => {
+      if (!stitchDialogClips || stitchDialogClips.length < 2 || stitchingVideos) return;
+      const clips = stitchDialogClips;
       setStitchingVideos(true);
       try {
         const ordered = [...clips].sort((a, b) => a.createdAt - b.createdAt);
-        const stitched = await stitchVideosRequest(ordered.map((c) => c.assetId));
+        const stitched = await stitchVideosRequest(
+          ordered.map((c) => c.assetId),
+          opts,
+        );
+        setStitchDialogClips(null);
         if (mediaFilter === "image") setMediaFilter("all");
         await feed.fetchGallery(0, false, false, true);
         setSnackbar({
@@ -611,7 +751,7 @@ const ImageStudio: React.FC = () => {
         setStitchingVideos(false);
       }
     },
-    [feed, mediaFilter, navigate, stitchingVideos],
+    [feed, mediaFilter, navigate, stitchDialogClips, stitchingVideos],
   );
 
   const applyVideoAssetMetadata = useCallback(
@@ -802,17 +942,22 @@ const ImageStudio: React.FC = () => {
     if (pickerTarget === "video-start") {
       return new Set(videoForm.startKeyframe?.assetId ? [videoForm.startKeyframe.assetId] : []);
     }
+    if (pickerTarget === "video-mid") {
+      return new Set(videoForm.midKeyframe?.assetId ? [videoForm.midKeyframe.assetId] : []);
+    }
     if (pickerTarget === "video-end") {
       return new Set(videoForm.endKeyframe?.assetId ? [videoForm.endKeyframe.assetId] : []);
     }
     return new Set(draft.refImages.map((r) => r.assetId).filter((id): id is string => Boolean(id)));
-  }, [draft.refImages, pickerTarget, videoForm.endKeyframe, videoForm.startKeyframe]);
+  }, [draft.refImages, pickerTarget, videoForm.endKeyframe, videoForm.midKeyframe, videoForm.startKeyframe]);
 
   const pickerPrompt =
     pickerTarget === "video-start"
       ? "Tap a photo for Start Frame"
-      : pickerTarget === "video-end"
-        ? "Tap a photo for End Frame"
+      : pickerTarget === "video-mid"
+        ? "Tap a photo for Middle Anchor Frame"
+        : pickerTarget === "video-end"
+          ? "Tap a photo for End Frame"
         : "Tap a photo to add as reference";
 
   /** Navigate to a viewer index by asset ID (replace mode for swipe, preserving tab & history state). */
@@ -976,6 +1121,13 @@ const ImageStudio: React.FC = () => {
             setDrawerOpen(true);
             return;
           }
+          if (pickerTarget === "video-mid") {
+            setVideoForm((prev) => ({ ...prev, midKeyframe: assetToKeyframe(asset) }));
+            setSheetTab("video");
+            setPickerTarget(null);
+            setDrawerOpen(true);
+            return;
+          }
           if (pickerTarget === "video-end") {
             setVideoForm((prev) => ({ ...prev, endKeyframe: assetToKeyframe(asset) }));
             setSheetTab("video");
@@ -1007,7 +1159,7 @@ const ImageStudio: React.FC = () => {
         }}
         onAnimateSelected={videoModels.length > 0 ? openAnimateForPhoto : undefined}
         onTransitionSelected={videoModels.length > 0 ? openTransitionForPhotos : undefined}
-        onStitchSelected={(clips) => void handleStitchVideos(clips)}
+        onStitchSelected={(clips) => setStitchDialogClips(clips)}
         stitching={stitchingVideos}
         onDownloadAssets={(list) =>
           list.forEach((a, idx) => window.setTimeout(() => triggerAssetDownload(a), idx * 140))
@@ -1073,7 +1225,9 @@ const ImageStudio: React.FC = () => {
         onPickVideoKeyframeFromGallery={(target) => {
           feed.setTrashTab(false);
           setDrawerOpen(false);
-          setPickerTarget(target === "end" ? "video-end" : "video-start");
+          setPickerTarget(
+            target === "end" ? "video-end" : target === "mid" ? "video-mid" : "video-start",
+          );
         }}
         onGenerateVideo={() => void handleGenerateVideo()}
         onCancelVideo={() => void handleCancelVideoJob()}
@@ -1183,12 +1337,16 @@ const ImageStudio: React.FC = () => {
           }
           onExtendVideoAsset={
             videoModels.length > 0
-              ? (asset) => {
+              ? (asset, capture) => {
                   closeViewer();
-                  void openExtendForVideo(asset);
+                  void openExtendForVideo(asset, capture);
                 }
               : undefined
           }
+          onTrimVideoAsset={(asset, capture) => {
+            closeViewer();
+            void openTrimForVideo(asset, capture);
+          }}
           onReuseParams={(asset) => {
             if (isVideoAsset(asset)) {
               applyVideoAssetMetadata(asset);
@@ -1220,6 +1378,38 @@ const ImageStudio: React.FC = () => {
       )}
 
       <StudioGuideDialog open={guideOpen} onClose={() => setGuideOpen(false)} />
+
+      <TrimContinueDialog
+        open={Boolean(trimDialogState)}
+        mode={trimDialogState?.mode ?? "trim"}
+        videoUrl={trimDialogState?.asset.url ?? null}
+        capture={trimDialogState?.capture ?? null}
+        busy={trimmingVideo}
+        onClose={() => setTrimDialogState(null)}
+        onConfirmTrim={(opts) => void handleConfirmTrimDialog(opts)}
+        onContinueWithoutTrim={(endFrameDataUrl, endSec) => {
+          if (!trimDialogState) return;
+          const { asset, capture } = trimDialogState;
+          setTrimDialogState(null);
+          applyContinueFrameToForm(
+            asset,
+            {
+              dataUrl: endFrameDataUrl || capture.dataUrl,
+              width: capture.width,
+              height: capture.height,
+            },
+            `Frame @ ${endSec.toFixed(2)}s (${asset.assetId.slice(0, 8)})`,
+          );
+        }}
+      />
+
+      <StitchClipsDialog
+        open={Boolean(stitchDialogClips && stitchDialogClips.length >= 2)}
+        clipCount={stitchDialogClips?.length ?? 0}
+        busy={stitchingVideos}
+        onClose={() => setStitchDialogClips(null)}
+        onConfirm={(opts) => void handleConfirmStitch(opts)}
+      />
 
       <Dialog
         open={Boolean(feed.confirmPurge)}

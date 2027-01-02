@@ -88,10 +88,14 @@ export interface StartVideoJobInput {
   enableAudio: boolean;
   twoStage?: boolean;
   startImageB64?: string;
+  midImageB64?: string;
   endImageB64?: string;
   startAssetId?: string;
+  midAssetId?: string;
   endAssetId?: string;
   startStrength?: number;
+  midFrame?: number;
+  midStrength?: number;
   endStrength?: number;
   executeUpstream: (
     path: string,
@@ -221,6 +225,11 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
         body.start_image = input.startImageB64;
         if (input.startStrength !== undefined) body.start_strength = input.startStrength;
       }
+      if (input.midImageB64) {
+        body.mid_image = input.midImageB64;
+        if (input.midFrame !== undefined) body.mid_frame = input.midFrame;
+        if (input.midStrength !== undefined) body.mid_strength = input.midStrength;
+      }
       if (input.endImageB64) {
         body.end_image = input.endImageB64;
         if (input.endStrength !== undefined) body.end_strength = input.endStrength;
@@ -307,8 +316,11 @@ export function startVideoJob(input: StartVideoJobInput): VideoJobSnapshot {
           guidance_scale: input.guidanceScale,
           seed: effectiveSeed,
           ...(input.startAssetId ? { startAssetId: input.startAssetId } : {}),
+          ...(input.midAssetId ? { midAssetId: input.midAssetId } : {}),
           ...(input.endAssetId ? { endAssetId: input.endAssetId } : {}),
           ...(input.startStrength !== undefined ? { startStrength: input.startStrength } : {}),
+          ...(input.midFrame !== undefined ? { midFrame: input.midFrame } : {}),
+          ...(input.midStrength !== undefined ? { midStrength: input.midStrength } : {}),
           ...(input.endStrength !== undefined ? { endStrength: input.endStrength } : {}),
           timings_ms: json.timings_ms,
           created: json.created,

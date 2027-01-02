@@ -50,6 +50,11 @@ export const VIDEO_FRAME_PRESETS = [
   { frames: 73, label: "73f (~3.0s)" },
   { frames: 97, label: "97f (~4.0s)" },
   { frames: 121, label: "121f (~5.0s)" },
+  { frames: 145, label: "145f (~6.0s)" },
+  { frames: 193, label: "193f (~8.0s)" },
+  { frames: 241, label: "241f (~10.0s)" },
+  { frames: 361, label: "361f (~15.0s)" },
+  { frames: 481, label: "481f (~20.0s max)" },
 ];
 
 export interface VideoDraftState {
@@ -69,8 +74,11 @@ export interface VideoDraftState {
   seed: string;
   randomize: boolean;
   startStrength: number;
+  midPosPercent: number;
+  midStrength: number;
   endStrength: number;
   startKeyframe: KeyframeSelection | null;
+  midKeyframe: KeyframeSelection | null;
   endKeyframe: KeyframeSelection | null;
 }
 
@@ -91,8 +99,11 @@ export const DEFAULT_VIDEO_DRAFT: VideoDraftState = {
   seed: "",
   randomize: true,
   startStrength: 1.0,
+  midPosPercent: 50,
+  midStrength: 0.75,
   endStrength: 1.0,
   startKeyframe: null,
+  midKeyframe: null,
   endKeyframe: null,
 };
 
@@ -105,7 +116,7 @@ export interface VideoTabContentProps {
   onAdvancedChange: (adv: boolean) => void;
   disabled: boolean;
   apiError: string | null;
-  onPickKeyframeFromGallery: (target: "start" | "end") => void;
+  onPickKeyframeFromGallery: (target: "start" | "mid" | "end") => void;
 }
 
 function aspectDiffRatio(w1: number, h1: number, w2: number, h2: number): number {
@@ -497,6 +508,60 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
                 onClear={() => onChange({ endKeyframe: null })}
               />
             </>
+          )}
+          {/* Optional Middle Anchor Keyframe to lock face/style mid-clip */}
+          {form.midKeyframe ? (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
+              <KeyframeCard
+                title={`Middle Anchor (~${form.midPosPercent}% · frame ${Math.max(1, Math.round((form.numFrames - 1) * (form.midPosPercent / 100)))})`}
+                selection={form.midKeyframe}
+                disabled={disabled}
+                onPickFromGallery={() => onPickKeyframeFromGallery("mid")}
+                onUpload={(sel) => onChange({ midKeyframe: sel })}
+                onClear={() => onChange({ midKeyframe: null })}
+              />
+              <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.25, px: 0.5 }}>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">
+                    Position: {form.midPosPercent}%
+                  </Typography>
+                  <Slider
+                    size="small"
+                    min={15}
+                    max={85}
+                    step={5}
+                    disabled={disabled}
+                    value={form.midPosPercent}
+                    onChange={(_e, v) => onChange({ midPosPercent: Number(v) })}
+                  />
+                </Box>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">
+                    Strength: {form.midStrength.toFixed(2)}
+                  </Typography>
+                  <Slider
+                    size="small"
+                    min={0.2}
+                    max={1.0}
+                    step={0.05}
+                    disabled={disabled}
+                    value={form.midStrength}
+                    onChange={(_e, v) => onChange({ midStrength: Number(v) })}
+                  />
+                </Box>
+              </Box>
+            </Box>
+          ) : (
+            <Button
+              size="small"
+              variant="text"
+              color="info"
+              disabled={disabled}
+              onClick={() => onPickKeyframeFromGallery("mid")}
+              sx={{ alignSelf: "flex-start", textTransform: "none", fontSize: "0.75rem", py: 0 }}
+            >
+              + Add Middle Anchor Frame (keeps character/style locked)
+            </Button>
           )}
         </Box>
       )}

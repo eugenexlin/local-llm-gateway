@@ -469,6 +469,41 @@ describe("Video Generation Routes, Jobs & HTTP Range Streaming", () => {
     expect(scaledRes.json.seconds).toBeGreaterThan(30);
   });
 
+  it("supports mid_image anchor keyframe and up to 481 frames (20s @ 24fps)", async () => {
+    const startPath = path.join(tempDir, "s2.png");
+    const midPath = path.join(tempDir, "m2.png");
+    fs.writeFileSync(startPath, Buffer.from("START2"));
+    fs.writeFileSync(midPath, Buffer.from("MID2"));
+
+    savedRecords.set("img-s2", {
+      asset: { id: "img-s2", userId: "user-1", mimeType: "image/png" },
+      diskPath: startPath,
+    });
+    savedRecords.set("img-m2", {
+      asset: { id: "img-m2", userId: "user-1", mimeType: "image/png" },
+      diskPath: midPath,
+    });
+
+    const startRes = await requestJson("POST", "/api/videos/jobs", {
+      model: "ltx-2.5",
+      prompt: "long camera orbit",
+      num_frames: 481,
+      start_image: { assetId: "img-s2" },
+      mid_image: { assetId: "img-m2" },
+      mid_frame: 240,
+      mid_strength: 0.7,
+    });
+
+    expect(startRes.status).toBe(202);
+    expect(startRes.json.job.numFrames).toBe(481);
+
+    await new Promise((r) => setTimeout(r, 120));
+    expect(lastUpstreamBody.num_frames).toBe(481);
+    expect(lastUpstreamBody.mid_image).toBe(Buffer.from("MID2").toString("base64"));
+    expect(lastUpstreamBody.mid_frame).toBe(240);
+    expect(lastUpstreamBody.mid_strength).toBe(0.7);
+  });
+
   it("empties only video trash when DELETE /api/videos/trash is called", async () => {
     const res = await requestJson("DELETE", "/api/videos/trash");
     expect(res.status).toBe(200);

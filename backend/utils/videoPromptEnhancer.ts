@@ -1,9 +1,5 @@
 import http from "http";
 import https from "https";
-import fs from "fs";
-import os from "os";
-import path from "path";
-import { execFile } from "child_process";
 import { getServers, selectModel } from "../config";
 import { getModelInfo } from "./serverHealth";
 import type { VideoJobMode } from "./videoJobManager";
@@ -163,77 +159,4 @@ export async function enhanceVideoPrompt(
     throw new Error("Chat LLM returned an empty enhanced prompt.");
   }
   return { enhancedPrompt, modelUsed: target.modelName };
-}
-
-function runFfmpeg(args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile("ffmpeg", args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
-      if (err) {
-        reject(new Error(stderr?.trim() || err.message));
-      } else {
-        resolve();
-      }
-    });
-  });
-}
-
-export async function stitchVideoFiles(diskPaths: string[]): Promise<Buffer> {
-  if (diskPaths.length < 2) {
-    throw new Error("At least 2 video clips are required to stitch.");
-  }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-stitch-"));
-  const listPath = path.join(tmpDir, "clips.txt");
-  const outPath = path.join(tmpDir, "stitched.mp4");
-  try {
-    const listContent = diskPaths
-      .map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`)
-      .join("\n");
-    fs.writeFileSync(listPath, listContent, "utf8");
-
-    try {
-      // Fast lossless stream copy when clips share matching codec/resolution/audio layout
-      await runFfmpeg([
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        listPath,
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        outPath,
-      ]);
-    } catch {
-      // Fallback: normalize video stream via libx264 + AAC when clips differ in stream params
-      await runFfmpeg([
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        listPath,
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        "19",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        outPath,
-      ]);
-    }
-
-    return fs.readFileSync(outPath);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 }

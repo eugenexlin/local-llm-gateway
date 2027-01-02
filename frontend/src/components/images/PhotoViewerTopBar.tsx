@@ -12,6 +12,7 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import AutoFixNormalIcon from "@mui/icons-material/AutoFixNormal";
+import ContentCutIcon from "@mui/icons-material/ContentCut";
 import DeleteForeverIcon from "@mui/icons-material/DeleteForever";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -35,6 +36,7 @@ interface PhotoViewerTopBarProps {
   onEditAsset: (asset: GalleryAsset) => void;
   onAnimateAsset?: (asset: GalleryAsset) => void;
   onExtendVideoAsset?: (asset: GalleryAsset) => void;
+  onTrimVideoAsset?: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onDownload: (asset: GalleryAsset) => void;
   onToggleInfo: () => void;
@@ -64,6 +66,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   onEditAsset,
   onAnimateAsset,
   onExtendVideoAsset,
+  onTrimVideoAsset,
   onReuseParams,
   onDownload,
   onToggleInfo,
@@ -163,13 +166,24 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
             </Tooltip>
           )}
           {isVideo && onExtendVideoAsset && (
-            <Tooltip title="Continue clip from last frame">
+            <Tooltip title="Continue clip from current/last frame">
               <IconButton
                 onClick={() => onExtendVideoAsset(asset)}
                 sx={{ color: "#fff" }}
-                aria-label="Continue clip from last frame"
+                aria-label="Continue clip from current or last frame"
               >
                 <FastForwardIcon />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isVideo && onTrimVideoAsset && (
+            <Tooltip title="Trim video clip">
+              <IconButton
+                onClick={() => onTrimVideoAsset(asset)}
+                sx={{ color: "#fff" }}
+                aria-label="Trim video clip"
+              >
+                <ContentCutIcon />
               </IconButton>
             </Tooltip>
           )}
@@ -306,7 +320,20 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                 <ListItemIcon>
                   <FastForwardIcon fontSize="small" />
                 </ListItemIcon>
-                <ListItemText primary="Continue clip from last frame" />
+                <ListItemText primary="Continue from current/last frame" />
+              </MenuItem>
+            )}
+            {!isDeleted && isVideo && onTrimVideoAsset && (
+              <MenuItem
+                onClick={() => {
+                  setMoreAnchor(null);
+                  onTrimVideoAsset(asset);
+                }}
+              >
+                <ListItemIcon>
+                  <ContentCutIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText primary="Trim video clip" />
               </MenuItem>
             )}
             {!isDeleted && (hasPrompt || isVideo) && (

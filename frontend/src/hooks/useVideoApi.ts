@@ -86,8 +86,11 @@ export interface StartVideoJobPayload {
   audio: boolean;
   two_stage?: boolean;
   start_image?: { assetId?: string; dataUrl?: string };
+  mid_image?: { assetId?: string; dataUrl?: string };
   end_image?: { assetId?: string; dataUrl?: string };
   start_strength?: number;
+  mid_frame?: number;
+  mid_strength?: number;
   end_strength?: number;
 }
 
@@ -219,14 +222,40 @@ export async function enhanceVideoPromptRequest(payload: {
   return parseJsonOrThrow<{ enhancedPrompt: string; modelUsed: string }>(res);
 }
 
+export type StitchTransitionMode = "cut" | "crossfade";
+
 export async function stitchVideosRequest(
   assetIds: string[],
+  options?: {
+    transition?: StitchTransitionMode;
+    excludeAudio?: boolean;
+    trimDuplicateFrames?: boolean;
+  },
 ): Promise<VideoAsset> {
   const res = await fetch("/api/videos/stitch", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ assetIds }),
+    body: JSON.stringify({
+      assetIds,
+      transition: options?.transition ?? "cut",
+      excludeAudio: Boolean(options?.excludeAudio),
+      trimDuplicateFrames: options?.trimDuplicateFrames !== false,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ asset: VideoAsset }>(res);
+  return data.asset;
+}
+
+export async function trimVideoRequest(
+  assetId: string,
+  options: { startSec?: number; endSec: number; excludeAudio?: boolean },
+): Promise<VideoAsset> {
+  const res = await fetch(`/api/videos/${encodeURIComponent(assetId)}/trim`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
   });
   const data = await parseJsonOrThrow<{ asset: VideoAsset }>(res);
   return data.asset;

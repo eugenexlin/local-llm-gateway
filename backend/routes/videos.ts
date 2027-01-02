@@ -21,10 +21,12 @@ import {
   restoreMediaAsset,
   saveMediaAsset,
 } from "../utils/mediaStore";
+import { enhanceVideoPrompt } from "../utils/videoPromptEnhancer";
 import {
-  enhanceVideoPrompt,
   stitchVideoFiles,
-} from "../utils/videoPromptEnhancer";
+  trimVideoFile,
+  type StitchTransitionMode,
+} from "../utils/videoMediaOps";
 
 const router = express.Router();
 
@@ -148,7 +150,8 @@ function snapMultiple(v: unknown, fallback: number, multiple = 32, minVal = 128,
 
 function snapFrames8kPlus1(v: unknown, fallback = 49): number {
   const n = typeof v === "number" && Number.isFinite(v) ? v : fallback;
-  const clamped = Math.max(9, Math.min(257, Math.round(n)));
+  // LTX-2.5 RoPE max_pos[0] = 20s -> up to 481 frames @ 24fps (60*8 + 1)
+  const clamped = Math.max(9, Math.min(481, Math.round(n)));
   const k = Math.max(1, Math.round((clamped - 1) / 8));
   return k * 8 + 1;
 }
@@ -188,8 +191,11 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       audio,
       two_stage,
       start_image,
+      mid_image,
       end_image,
       start_strength,
+      mid_frame,
+      mid_strength,
       end_strength,
     } = req.body as Record<string, unknown>;
 
@@ -199,6 +205,12 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       userId,
     );
     if (startKf.error) return res.status(404).json({ error: startKf.error });
+
+    const midKf = resolveKeyframeB64(
+      mid_image as { assetId?: string; dataUrl?: string } | string | undefined,
+      userId,
+    );
+    if (midKf.error) return res.status(404).json({ error: midKf.error });
 
     const endKf = resolveKeyframeB64(
       end_image as { assetId?: string; dataUrl?: string } | string | undefined,
@@ -258,12 +270,22 @@ router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
       enableAudio: audio !== false,
       twoStage,
       startImageB64: startKf.b64,
+      midImageB64: midKf.b64,
       endImageB64: endKf.b64,
       startAssetId: startKf.assetId,
+      midAssetId: midKf.assetId,
       endAssetId: endKf.assetId,
       startStrength:
         typeof start_strength === "number"
           ? Math.max(0, Math.min(1, start_strength))
+          : undefined,
+      midFrame:
+        typeof mid_frame === "number" && Number.isFinite(mid_frame)
+          ? Math.max(1, Math.min(finalFrames - 2, Math.round(mid_frame)))
+          : undefined,
+      midStrength:
+        typeof mid_strength === "number"
+          ? Math.max(0, Math.min(1, mid_strength))
           : undefined,
       endStrength:
         typeof end_strength === "number"
@@ -334,6 +356,73 @@ router.post("/enhance-prompt", requireAuth, async (req: SessionRequest, res: Res
 });
 
 /* ------------------------------------------------------------------ */
+/* POST /api/videos/:assetId/trim — Frame-accurate clip slice/trim     */
+/* ------------------------------------------------------------------ */
+
+router.post("/:assetId/trim", requireAuth, async (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const assetId = Array.isArray(req.params.assetId)
+      ? req.params.assetId[0]
+      : req.params.assetId;
+    const found = getMediaAssetForUser(assetId, userId);
+    if (!found || found.asset.kind !== "video" || !fs.existsSync(found.diskPath)) {
+      return res.status(404).json({ error: `Video asset not found: ${assetId}` });
+    }
+
+    const { startSec, endSec, excludeAudio } = req.body as Record<string, unknown>;
+    if (typeof endSec !== "number" || !Number.isFinite(endSec) || endSec <= 0) {
+      return res.status(400).json({ error: "`endSec` must be a positive number." });
+    }
+
+    const trimmed = await trimVideoFile(found.diskPath, {
+      startSec: typeof startSec === "number" && Number.isFinite(startSec) ? startSec : 0,
+      endSec,
+      excludeAudio: excludeAudio === true,
+    });
+
+    const saved = saveMediaAsset({
+      userId,
+      kind: "video",
+      mimeType: "video/mp4",
+      data: trimmed.buffer,
+      width: trimmed.width,
+      height: trimmed.height,
+      metadata: {
+        ...(found.asset.metadata || {}),
+        mode: "trimmed",
+        trimmed_from: found.asset.id,
+        duration_sec: trimmed.durationSec,
+        fps: trimmed.fps,
+        has_audio: trimmed.hasAudio,
+      },
+    });
+
+    return res.status(201).json({
+      asset: {
+        assetId: saved.id,
+        url: saved.url,
+        thumbUrl: saved.thumbUrl,
+        kind: saved.kind,
+        mimeType: saved.mimeType,
+        width: saved.width,
+        height: saved.height,
+        sizeBytes: saved.sizeBytes,
+        createdAt: saved.createdAt,
+        deletedAt: saved.deletedAt,
+        conversationId: saved.conversationId,
+        metadata: saved.metadata,
+      },
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return res.status(500).json({ error: `Failed to trim video: ${msg}` });
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* POST /api/videos/stitch — Concatenate 2..8 gallery videos into MP4  */
 /* ------------------------------------------------------------------ */
 
@@ -342,17 +431,18 @@ router.post("/stitch", requireAuth, async (req: SessionRequest, res: Response) =
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    const { assetIds } = req.body as { assetIds?: unknown };
+    const { assetIds, transition, excludeAudio, trimDuplicateFrames } = req.body as {
+      assetIds?: unknown;
+      transition?: unknown;
+      excludeAudio?: unknown;
+      trimDuplicateFrames?: unknown;
+    };
     if (!Array.isArray(assetIds) || assetIds.length < 2 || assetIds.length > 8) {
       return res.status(400).json({ error: "Select between 2 and 8 video clips to stitch." });
     }
 
     const diskPaths: string[] = [];
     const sourceIds: string[] = [];
-    let firstW: number | null = null;
-    let firstH: number | null = null;
-    let firstFps: number | undefined;
-    let anyAudio = false;
     const prompts: string[] = [];
 
     for (const rawId of assetIds) {
@@ -365,31 +455,33 @@ router.post("/stitch", requireAuth, async (req: SessionRequest, res: Response) =
       }
       diskPaths.push(found.diskPath);
       sourceIds.push(found.asset.id);
-      if (firstW === null && found.asset.width) firstW = found.asset.width;
-      if (firstH === null && found.asset.height) firstH = found.asset.height;
-      if (firstFps === undefined && typeof found.asset.metadata?.fps === "number") {
-        firstFps = found.asset.metadata.fps;
-      }
-      if (found.asset.metadata?.has_audio !== false) anyAudio = true;
       if (typeof found.asset.metadata?.prompt === "string" && found.asset.metadata.prompt.trim()) {
         prompts.push(found.asset.metadata.prompt.trim());
       }
     }
 
-    const stitchedBuf = await stitchVideoFiles(diskPaths);
+    const modeVal: StitchTransitionMode = transition === "crossfade" ? "crossfade" : "cut";
+    const stitched = await stitchVideoFiles(diskPaths, {
+      transition: modeVal,
+      excludeAudio: excludeAudio === true,
+      trimDuplicateFrames: trimDuplicateFrames !== false,
+    });
+
     const saved = saveMediaAsset({
       userId,
       kind: "video",
       mimeType: "video/mp4",
-      data: stitchedBuf,
-      width: firstW,
-      height: firstH,
+      data: stitched.buffer,
+      width: stitched.width,
+      height: stitched.height,
       metadata: {
         mode: "stitched",
+        stitch_transition: modeVal,
         source_asset_ids: sourceIds,
         clip_count: sourceIds.length,
-        fps: firstFps ?? 24,
-        has_audio: anyAudio,
+        duration_sec: stitched.durationSec,
+        fps: stitched.fps,
+        has_audio: stitched.hasAudio,
         prompt: prompts.length > 0 ? prompts.join(" -> ") : `Stitched ${sourceIds.length} clips`,
       },
     });

@@ -23,6 +23,7 @@ import {
   ProgressivePhotoImg,
 } from "./PhotoSlide";
 import PhotoViewerTopBar from "./PhotoViewerTopBar";
+import type { VideoPlaybackCapture } from "./VideoClipDialogs";
 import {
   DEFAULT_DOUBLE_TAP_ZOOM,
   getFittedImageSize,
@@ -113,7 +114,8 @@ export interface PhotoViewerOverlayProps {
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
   onAnimateAsset?: (asset: GalleryAsset) => void;
-  onExtendVideoAsset?: (asset: GalleryAsset) => void;
+  onExtendVideoAsset?: (asset: GalleryAsset, capture?: VideoPlaybackCapture | null) => void;
+  onTrimVideoAsset?: (asset: GalleryAsset, capture?: VideoPlaybackCapture | null) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onUseSeed: (seed: number) => void;
   onDownload: (asset: GalleryAsset) => void;
@@ -139,6 +141,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   onEditAsset,
   onAnimateAsset,
   onExtendVideoAsset,
+  onTrimVideoAsset,
   onReuseParams,
   onUseSeed,
   onDownload,
@@ -634,6 +637,30 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
     setInfoScroll((current) => Math.min(current, maxScroll));
   }, [getInfoReveal, getInfoMaxScroll, infoOpen, infoPanelHeight]);
 
+  const captureActiveVideoFrame = useCallback((): VideoPlaybackCapture | null => {
+    const vid = stageRef.current?.querySelector("video");
+    if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
+    try {
+      vid.pause();
+      const canvas = document.createElement("canvas");
+      canvas.width = vid.videoWidth;
+      canvas.height = vid.videoHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/png");
+      return {
+        currentTime: Number.isFinite(vid.currentTime) ? vid.currentTime : 0,
+        duration: Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 2.0,
+        dataUrl,
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
   // -----------------------------------------------------------------------
   // Render
   // -----------------------------------------------------------------------
@@ -965,7 +992,16 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           onPhotoToolsAsset={onPhotoToolsAsset}
           onEditAsset={onEditAsset}
           onAnimateAsset={onAnimateAsset}
-          onExtendVideoAsset={onExtendVideoAsset}
+          onExtendVideoAsset={
+            onExtendVideoAsset
+              ? (a) => onExtendVideoAsset(a, captureActiveVideoFrame())
+              : undefined
+          }
+          onTrimVideoAsset={
+            onTrimVideoAsset
+              ? (a) => onTrimVideoAsset(a, captureActiveVideoFrame())
+              : undefined
+          }
           onReuseParams={onReuseParams}
           onDownload={onDownload}
           onToggleInfo={() => (infoOpen ? closeInfo() : openInfo())}

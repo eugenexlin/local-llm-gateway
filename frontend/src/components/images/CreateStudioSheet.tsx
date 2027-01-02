@@ -53,7 +53,7 @@ export interface CreateStudioSheetProps {
   onVideoFormChange: (patch: Partial<VideoDraftState>) => void;
   videoGenerating: boolean;
   videoError: string | null;
-  onPickVideoKeyframeFromGallery: (target: "start" | "end") => void;
+  onPickVideoKeyframeFromGallery: (target: "start" | "mid" | "end") => void;
   onGenerateVideo: () => void;
   onCancelVideo: () => void;
   imageEstimate?: RuntimeEstimate | null;
