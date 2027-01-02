@@ -127,6 +127,8 @@ export const ProgressivePhotoImg: React.FC<ProgressivePhotoImgProps> = ({
         <video
           key={`${asset.assetId}-${interactiveVideo ? "live" : "static"}`}
           src={asset.url}
+          data-active-video={interactiveVideo ? "true" : undefined}
+          crossOrigin="use-credentials"
           controls={interactiveVideo}
           autoPlay={interactiveVideo}
           muted={!interactiveVideo}

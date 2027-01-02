@@ -638,7 +638,9 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   }, [getInfoReveal, getInfoMaxScroll, infoOpen, infoPanelHeight]);
 
   const captureActiveVideoFrame = useCallback((): VideoPlaybackCapture | null => {
-    const vid = stageRef.current?.querySelector("video");
+    const vid =
+      activeTransformRef.current?.querySelector("video") ??
+      stageRef.current?.querySelector<HTMLVideoElement>('video[data-active-video="true"]');
     if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
     try {
       vid.pause();

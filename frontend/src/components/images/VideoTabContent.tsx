@@ -471,7 +471,7 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
       {(form.mode === "i2v" || form.mode === "transition") && (
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
           <KeyframeCard
-            title="Start Frame (required)"
+            title={form.startKeyframe ? "Start Frame" : "Start Frame (required)"}
             selection={form.startKeyframe}
             disabled={disabled}
             onPickFromGallery={() => onPickKeyframeFromGallery("start")}
@@ -500,7 +500,7 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
                 </Box>
               )}
               <KeyframeCard
-                title="End Frame (required)"
+                title={form.endKeyframe ? "End Frame" : "End Frame (required)"}
                 selection={form.endKeyframe}
                 disabled={disabled}
                 onPickFromGallery={() => onPickKeyframeFromGallery("end")}
