@@ -65,26 +65,12 @@ function Login() {
         <Stack spacing={4}>
           <Box sx={{ textAlign: "center" }}>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 1.5, mb: 1 }}>
-              <svg width="32" height="32" viewBox="-2 -2 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                  <linearGradient id="purpleGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#BB22ff" />
-                    <stop offset="100%" stopColor="#1166ff" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M 16,-2.2 L 31.75,6.9 L 31.75,25.1 L 16,34.2 L 0.25,25.1 L 0.25,6.9 Z
-                     M 16,3 L 4.74,9.5 L 4.74,22.5 L 16,29 L 27.26,22.5 L 27.26,9.5 Z"
-                  fill="url(#purpleGrad)"
-                  fillOpacity="0.7"
-                  fillRule="evenodd"
-                />
-                <polygon
-                  points="16,6 24.66,11 24.66,21 16,26 7.34,21 7.34,11"
-                  fill="url(#purpleGrad)"
-                  fillOpacity="1"
-                />
-              </svg>
+              <Box
+                component="img"
+                src="/favicon.svg"
+                alt="LLM Gateway"
+                sx={{ width: 32, height: 32, display: "block" }}
+              />
               <Typography variant="h5" fontWeight="bold" sx={{ color: "text.primary" }}>
                 LLM Gateway
               </Typography>

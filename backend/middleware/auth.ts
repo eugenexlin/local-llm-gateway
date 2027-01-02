@@ -72,6 +72,28 @@ function validateApiKey(req: ExtendedRequest, res: Response, next: NextFunction)
   });
 }
 
+// Web research uses the same API-key authentication but the contract's
+// OpenAI-style error envelope for clients that inspect error.code.
+function validateWebApiKey(req: ExtendedRequest, res: Response, next: NextFunction): void {
+  if (!database.isReady()) {
+    res.status(503).json({
+      error: { code: 'service_unavailable', message: 'Database not initialized' }
+    });
+    return;
+  }
+
+  if (attachApiKeyFromRequest(req)) {
+    return next();
+  }
+
+  res.status(401).json({
+    error: {
+      code: 'unauthorized',
+      message: 'Invalid or missing gateway Bearer token.'
+    }
+  });
+}
+
 // Middleware that attaches API key info when a valid key is provided,
 // but allows unauthenticated (or unrecognized-key) callers to proceed anonymously.
 function optionalApiKey(req: ExtendedRequest, _res: Response, next: NextFunction): void {
@@ -93,4 +115,4 @@ function requireAuth(req: SessionRequest, res: Response, next: NextFunction): vo
   next();
 }
 
-export { validateApiKey, optionalApiKey, requireAuth };
+export { validateApiKey, validateWebApiKey, optionalApiKey, requireAuth };

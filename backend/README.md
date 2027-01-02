@@ -48,7 +48,14 @@ Access API at: http://localhost:3000
 
 Control endpoints such as `/v1/switch` and `/v1/cache/purge` are blocked on `/v1/*` and remain session-authenticated under `/api/flex-telemetry/*`.
 
-### Metrics & Usage (`/api/metrics/*`)
+##### Web research (API key required)
+- `POST /v1/web/search` — deterministic web search with normalized results, TTL caching, and provider rate limiting.
+- `POST /v1/web/fetch` — SSRF-guarded page fetch with bounded streaming, redirect revalidation, and HTML-to-Markdown/text extraction.
+- `GET /v1/status` — includes optional `capabilities.web_search`, `capabilities.web_fetch`, and `capabilities.web_search_provider` fields.
+
+Web research is disabled by default. See `.env.example` for `WEB_RESEARCH_ENABLED`, provider, timeout, byte-limit, cache, and domain-policy settings. These endpoints do not call an LLM or require an inference model.
+
+# Metrics & Usage (`/api/metrics/*`)
 
 - `GET /api/metrics/usage` - Get usage logs (paginated)
 - `GET /api/metrics/usage/aggregated` - Get aggregated usage by period

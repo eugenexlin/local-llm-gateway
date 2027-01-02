@@ -17,8 +17,10 @@ import {
   refreshFlexDiscovery,
 } from '../utils/flexTelemetry';
 import { FlexInstanceInfo } from '../types/flexTelemetry';
+import { createWebRouter } from './web';
 
 const router = express.Router();
+const webResearchApiRouter = createWebRouter(undefined, { includeStatus: false });
 
 export const ALLOWED_INFERENCE_POST_PATHS = new Set<string>([
   '/chat/completions',
@@ -380,6 +382,7 @@ const handleAllowedInferenceProxy = (
   });
 };
 
+router.use(webResearchApiRouter);
 router.use(handleAllowedInferenceProxy);
 
 // Reject all other /v1/* paths (e.g. /v1/switch, /v1/cache/purge, unknown endpoints)

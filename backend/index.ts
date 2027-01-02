@@ -22,6 +22,7 @@ import { startStatsHistoryCollector, startRemoteStatsPolling } from './utils/sys
 import { startServerHealthChecks, getServerHealth } from './utils/serverHealth';
 import { startFlexTelemetryPolling } from './utils/flexTelemetry';
 import chat from './routes/chat';
+import webResearch from './routes/web';
 import images from './routes/images';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
@@ -121,6 +122,9 @@ app.use('/api/media', media);
 app.use('/api/documents', documents);
 app.use('/api/memories', memories);
 app.use('/api/chat', chat);
+// Web research is deterministic gateway functionality and must be handled
+// before the inference-only /v1 proxy allowlist.
+app.use('/v1', webResearch);
 app.use('/api/images', images);
 app.use('/v1', (req, res, next) => {
   if (process.env.SUPPRESS_CONSOLE !== 'true') {
@@ -224,6 +228,14 @@ app.get('/health', (req: Request, res: Response) => {
 
 // Error handling
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith('/v1/web/') || req.path === '/v1/status') {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500
+      ? err.status
+      : 400;
+    return res.status(status).json({
+      error: { code: 'invalid_request', message: 'Malformed web research request.' },
+    });
+  }
   console.error(err.stack);
   res.status(500).json({ error: 'Internal server error' });
 });
