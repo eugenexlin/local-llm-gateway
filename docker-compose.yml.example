@@ -1,8 +1,6 @@
 # Copy this file to docker-compose.yml and customize host paths, ports, and GPU mounts for your machine:
 #   cp docker-compose.yml.example docker-compose.yml
 
-version: '3.8'
-
 services:
   backend:
     build:
@@ -25,6 +23,17 @@ services:
       - FLEX_DATASETS_HOST_DIR=${FLEX_DATASETS_HOST_DIR:-}
       - SANDBOX_URL=http://sandbox-manager:4100
       - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-local-sandbox-internal-token}
+      # Web research proxy (/v1/web/search, /v1/web/fetch)
+      - WEB_RESEARCH_ENABLED=${WEB_RESEARCH_ENABLED:-false}
+      - WEB_SEARCH_PROVIDER=${WEB_SEARCH_PROVIDER:-ddg_html}
+      - WEB_SEARCH_API_KEY=${WEB_SEARCH_API_KEY:-}
+      - WEB_SEARCH_BASE_URL=${WEB_SEARCH_BASE_URL:-}
+      - WEB_SEARCH_TIMEOUT_MS=${WEB_SEARCH_TIMEOUT_MS:-10000}
+      - WEB_FETCH_TIMEOUT_MS=${WEB_FETCH_TIMEOUT_MS:-15000}
+      - WEB_FETCH_MAX_BYTES=${WEB_FETCH_MAX_BYTES:-2097152}
+      - WEB_CACHE_MAX_ENTRIES=${WEB_CACHE_MAX_ENTRIES:-256}
+      - WEB_ALLOW_DOMAINS=${WEB_ALLOW_DOMAINS:-}
+      - WEB_DENY_DOMAINS=${WEB_DENY_DOMAINS:-}
       - PATH=/opt/rocm/bin:${PATH}
       - LD_LIBRARY_PATH=/opt/rocm/lib:${LD_LIBRARY_PATH}
     devices:
