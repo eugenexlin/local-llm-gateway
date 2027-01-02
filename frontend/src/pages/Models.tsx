@@ -33,7 +33,7 @@ const spin = keyframes({
   "100%": { transform: "rotate(360deg)" },
 });
 
-type ModelType = "chat" | "image" | "unknown";
+type ModelType = "chat" | "image" | "video" | "unknown";
 
 interface ModelRow {
   serverName: string;
@@ -67,6 +67,7 @@ function normalizeType(raw: string | undefined): ModelType {
   if (!raw) return "unknown";
   const lower = raw.toLowerCase();
   if (lower === "image") return "image";
+  if (lower === "video") return "video";
   if (lower === "chat") return "chat";
   return "unknown";
 }
@@ -191,6 +192,7 @@ const Models: React.FC = () => {
       offline: allModels.filter((m) => !m.healthy).length,
       chat: allModels.filter((m) => m.type === "chat").length,
       image: allModels.filter((m) => m.type === "image").length,
+      video: allModels.filter((m) => m.type === "video").length,
       unknown: allModels.filter((m) => m.type === "unknown").length,
       servers: rows.length,
     }),
@@ -323,6 +325,13 @@ const Models: React.FC = () => {
                 variant={typeFilter === "image" ? "filled" : "outlined"}
                 color={typeFilter === "image" ? "secondary" : "default"}
                 onClick={() => setTypeFilter(typeFilter === "image" ? "all" : "image")}
+                sx={{ cursor: "pointer" }}
+              />
+              <Chip
+                label={`Video ${counts.video}`}
+                variant={typeFilter === "video" ? "filled" : "outlined"}
+                color={typeFilter === "video" ? "info" : "default"}
+                onClick={() => setTypeFilter(typeFilter === "video" ? "all" : "video")}
                 sx={{ cursor: "pointer" }}
               />
               {counts.unknown > 0 && (
@@ -512,22 +521,26 @@ const Models: React.FC = () => {
                         )}
                       </Box>
 
-                      {/* Image / Chat pill */}
+                      {/* Image / Video / Chat pill */}
                       <Chip
                         label={
                           model.type === "image"
                             ? "Image"
-                            : model.type === "chat"
-                              ? "Chat"
-                              : "Unknown"
+                            : model.type === "video"
+                              ? "Video"
+                              : model.type === "chat"
+                                ? "Chat"
+                                : "Unknown"
                         }
                         size="small"
                         color={
                           model.type === "image"
                             ? "secondary"
-                            : model.type === "chat"
-                              ? "primary"
-                              : "default"
+                            : model.type === "video"
+                              ? "info"
+                              : model.type === "chat"
+                                ? "primary"
+                                : "default"
                         }
                         sx={{ height: 20, fontSize: "0.65rem" }}
                       />

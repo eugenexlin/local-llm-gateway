@@ -38,11 +38,11 @@ const CreateFab: React.FC<CreateFabProps> = ({
           transition: "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease",
         }}
       >
-        <Tooltip title={generating ? "View active generation" : "Generate image"}>
+        <Tooltip title={generating ? "View active generation" : "Generate image or video"}>
           <Fab
             variant={showExtended ? "extended" : "circular"}
             onClick={onClick}
-            aria-label={generating ? "View active generation" : "Generate image"}
+            aria-label={generating ? "View active generation" : "Generate image or video"}
             sx={{
               ...sharedGlassStyle,
               px: showExtended ? 2.25 : 0,

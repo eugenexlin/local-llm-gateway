@@ -30,6 +30,8 @@ export const ALLOWED_INFERENCE_POST_PATHS = new Set<string>([
   '/images/generations',
   '/images/edits',
   '/images/variations',
+  '/videos/generations',
+  '/videos/edits',
   '/audio/transcriptions',
   '/audio/translations',
   '/audio/speech',
@@ -44,6 +46,10 @@ router.use(
   express.raw({ type: 'multipart/form-data', limit: rawBodyLimit }),
 );
 router.use(
+  '/videos',
+  express.raw({ type: 'multipart/form-data', limit: rawBodyLimit }),
+);
+router.use(
   '/audio',
   express.raw({ type: 'multipart/form-data', limit: rawBodyLimit }),
 );
@@ -53,6 +59,18 @@ const selectImageModel = (): { server: ServerConfig; model: ModelConfig } | null
   for (const server of getServers()) {
     for (const model of server.models) {
       if (modelInfo[model.name]?.type === 'image') {
+        return { server, model };
+      }
+    }
+  }
+  return selectModel('');
+};
+
+const selectVideoModel = (): { server: ServerConfig; model: ModelConfig } | null => {
+  const modelInfo = getModelInfo();
+  for (const server of getServers()) {
+    for (const model of server.models) {
+      if (modelInfo[model.name]?.type === 'video') {
         return { server, model };
       }
     }
@@ -309,11 +327,14 @@ const handleAllowedInferenceProxy = (
 
   return validateApiKey(req, res, () => {
     const isImagePath = normalizedPath.startsWith('/images/');
+    const isVideoPath = normalizedPath.startsWith('/videos/');
     const kind: RequestKind = isImagePath
       ? 'image'
-      : normalizedPath.startsWith('/chat/')
-        ? 'chat'
-        : 'other';
+      : isVideoPath
+        ? 'video'
+        : normalizedPath.startsWith('/chat/')
+          ? 'chat'
+          : 'other';
 
     let modelName = '';
     if (Buffer.isBuffer(req.body)) {
@@ -326,14 +347,14 @@ const handleAllowedInferenceProxy = (
     }
 
     const resolvedRoute =
-      !modelName && isImagePath
+      !modelName && (isImagePath || isVideoPath)
         ? (() => {
-            const imgMatch = selectImageModel();
-            if (!imgMatch) return null;
+            const mediaMatch = isVideoPath ? selectVideoModel() : selectImageModel();
+            if (!mediaMatch) return null;
             return {
-              match: imgMatch,
-              upstreamModel: imgMatch.model.name,
-              loggedModel: imgMatch.model.name,
+              match: mediaMatch,
+              upstreamModel: mediaMatch.model.name,
+              loggedModel: mediaMatch.model.name,
               loraSpec: null,
               upstreamBody: req.body,
               upstreamHeaders: req.headers,

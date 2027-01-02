@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { GalleryAsset, StudioUploadItem } from "./useImageApi";
+import type { GalleryAsset, GalleryMediaFilter, StudioUploadItem } from "./useImageApi";
 import { readFileAsUploadItem } from "../utils/studioFileUtils";
 
 const PAGE_SIZE = 48;
@@ -16,8 +16,10 @@ export type PurgeConfirmRequest =
 
 interface UseGalleryFeedOptions {
   trashTab: boolean;
+  mediaFilter: GalleryMediaFilter;
   onTrashTabChange: (isTrash: boolean) => void;
   listImages: (opts?: {
+    media?: GalleryMediaFilter;
     onlyDeleted?: boolean;
     limit?: number;
     offset?: number;
@@ -32,6 +34,7 @@ interface UseGalleryFeedOptions {
 
 export function useGalleryFeed({
   trashTab,
+  mediaFilter,
   onTrashTabChange,
   listImages,
   uploadImages,
@@ -69,6 +72,7 @@ export function useGalleryFeed({
         const res = await listImages({
           limit: PAGE_SIZE,
           offset,
+          media: forTrash ? "all" : mediaFilter,
           onlyDeleted: forTrash || undefined,
         });
         if (seq !== fetchSeqRef.current) return [];
@@ -96,13 +100,13 @@ export function useGalleryFeed({
         }
       }
     },
-    [listImages],
+    [listImages, mediaFilter],
   );
 
   useEffect(() => {
     setViewerIndex(null);
     void fetchGallery(0, false, trashTab);
-  }, [trashTab, fetchGallery]);
+  }, [trashTab, mediaFilter, fetchGallery]);
 
   const hasMore = assets.length < total;
   const loadMore = useCallback(() => {

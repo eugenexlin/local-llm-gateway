@@ -24,6 +24,7 @@ import { startFlexTelemetryPolling } from './utils/flexTelemetry';
 import chat from './routes/chat';
 import webResearch from './routes/web';
 import images from './routes/images';
+import videos from './routes/videos';
 import config, { getBaseUrl, getFrontendUrl } from './config';
 import './utils/passport';
 import { purgeExpiredMediaAssets } from './utils/mediaStore';
@@ -126,6 +127,7 @@ app.use('/api/chat', chat);
 // before the inference-only /v1 proxy allowlist.
 app.use('/v1', webResearch);
 app.use('/api/images', images);
+app.use('/api/videos', videos);
 app.use('/v1', (req, res, next) => {
   if (process.env.SUPPRESS_CONSOLE !== 'true') {
     console.log(`${req.method} ${req.path} | Query: ${JSON.stringify(req.query)}`);

@@ -1,4 +1,4 @@
-import { Alert, Box, Button, IconButton, Menu, MenuItem, Tooltip } from "@mui/material";
+import { Alert, Box, Button, Fade, IconButton, Menu, MenuItem, Tooltip } from "@mui/material";
 import ChatMessageList from "../chat/ChatMessageList";
 import ChatSetupModal from "../chat/ChatSetupModal";
 import ChatInput from "../chat/ChatInput";
@@ -6,8 +6,8 @@ import QuickSearchDialog from "../chat/QuickSearchDialog";
 import LiveJobStatusBanner from "../ui/LiveJobStatusBanner";
 import { useChat } from "../../context/ChatContext";
 import { useFlexJobStatus } from "../../hooks/useFlexJobStatus";
-import { useState, useCallback, useEffect } from "react";
-import { sharedGlassStyle } from "../../utils/styles";
+import { useState, useCallback, useEffect, useRef } from "react";
+import { sharedFrostGlassStyle, sharedGlassStyle } from "../../utils/styles";
 import { exportConversationToFile } from "../../utils/chatExport";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
@@ -24,6 +24,7 @@ export const ChatLayout = () => {
     apiKeys,
     setSelectedApiKeyId,
     isLoading,
+    streamingConversationId,
     activeRequestId,
     hasFirstToken,
     chatSettings,
@@ -31,6 +32,8 @@ export const ChatLayout = () => {
     unarchiveConversation,
   } = useChat();
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
+  const [showJumpButton, setShowJumpButton] = useState(false);
+  const jumpToBottomRef = useRef<(() => void) | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [exportMenuAnchor, setExportMenuAnchor] = useState<HTMLElement | null>(
     null,
@@ -249,7 +252,11 @@ export const ChatLayout = () => {
           }}
         >
           {/* main chat window */}
-          <ChatMessageList highlightIndex={highlightIndex} />
+          <ChatMessageList
+            highlightIndex={highlightIndex}
+            onShowJumpButtonChange={setShowJumpButton}
+            jumpToBottomRef={jumpToBottomRef}
+          />
         </Box>
 
         {/* padding for input box overlap */}
@@ -282,7 +289,56 @@ export const ChatLayout = () => {
         onCancel={abortCurrentRequest}
         cancelling={flexJobStatus.cancelling}
       />
-      <ChatInput scrollToUserMessage={scrollToUserMessage} />
+      <Box
+        sx={{
+          position: "sticky",
+          bottom: 0,
+          zIndex: 50,
+          width: "100%",
+        }}
+      >
+        {messages.length > 0 && (
+          <Fade in={showJumpButton} unmountOnExit>
+            <Box
+              sx={{
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: "calc(100% + 12px)",
+                display: "flex",
+                justifyContent: "center",
+                pointerEvents: "none",
+              }}
+            >
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => jumpToBottomRef.current?.()}
+                endIcon={<KeyboardArrowDownIcon fontSize="small" />}
+                sx={{
+                  ...sharedFrostGlassStyle,
+                  backdropFilter: "blur(10px)",
+                  pointerEvents: "auto",
+                  borderRadius: "999px",
+                  px: 1.75,
+                  py: 0.4,
+                  textTransform: "none",
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: "text.primary",
+                  borderColor: "divider",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
+                }}
+              >
+                {streamingConversationId === activeConversation?.id
+                  ? "Latest output"
+                  : "Jump to bottom"}
+              </Button>
+            </Box>
+          </Fade>
+        )}
+        <ChatInput scrollToUserMessage={scrollToUserMessage} />
+      </Box>
       <QuickSearchDialog
         open={quickSearchOpen}
         onClose={() => setQuickSearchOpen(false)}

@@ -1,0 +1,376 @@
+import express, { Response } from "express";
+import http from "http";
+import https from "https";
+import fs from "fs";
+import { selectModel, getServers } from "../config";
+import { getModelInfo } from "../utils/serverHealth";
+import { requireAuth, SessionRequest } from "../middleware/auth";
+import {
+  cancelVideoJobForUser,
+  listVideoJobsForUser,
+  startVideoJob,
+  type UpstreamVideoJobResponse,
+  type VideoJobMode,
+} from "../utils/videoJobManager";
+import {
+  countMediaAssetsForUser,
+  deleteMediaAssetForUser,
+  emptyTrashForUser,
+  getMediaAssetForUser,
+  listMediaAssetsForUser,
+  restoreMediaAsset,
+} from "../utils/mediaStore";
+
+const router = express.Router();
+
+function selectVideoModel(
+  requestedModel?: string,
+): { baseUrl: string; modelName: string } | null {
+  if (requestedModel) {
+    const match = selectModel(requestedModel);
+    if (match) return { baseUrl: match.model.url, modelName: match.model.name };
+  }
+  const info = getModelInfo();
+  for (const server of getServers()) {
+    for (const model of server.models) {
+      if (info[model.name]?.type === "video") {
+        return { baseUrl: model.url, modelName: model.name };
+      }
+    }
+  }
+  return null;
+}
+
+function proxyVideoRequest(
+  baseUrl: string,
+  path: string,
+  body: Record<string, unknown>,
+  gatewayRequestId: string,
+  signal?: AbortSignal,
+): Promise<UpstreamVideoJobResponse> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      return reject(new Error("Request aborted"));
+    }
+    const url = `${baseUrl.replace(/\/+$/, "")}${path}`;
+    const urlObj = new URL(url);
+    const payload = JSON.stringify(body);
+    const transport = urlObj.protocol === "https:" ? https : http;
+
+    const req = transport.request(
+      {
+        hostname: urlObj.hostname,
+        port: urlObj.port || (urlObj.protocol === "https:" ? 443 : 80),
+        path: urlObj.pathname + urlObj.search,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(payload)),
+          "X-Request-ID": gatewayRequestId,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          signal?.removeEventListener("abort", onAbort);
+          try {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            const json = raw ? JSON.parse(raw) : {};
+            resolve({ statusCode: res.statusCode ?? 502, json });
+          } catch (parseErr) {
+            reject(parseErr);
+          }
+        });
+        res.on("error", (err) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        });
+      },
+    );
+
+    req.on("socket", (sock) => {
+      sock.setTimeout(0);
+      sock.setKeepAlive(true, 30_000);
+    });
+
+    const onAbort = () => {
+      req.destroy();
+      reject(new Error("Request aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    req.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    req.write(payload);
+    req.end();
+  });
+}
+
+function resolveKeyframeB64(
+  input: { assetId?: string; dataUrl?: string } | string | undefined,
+  userId: string,
+): { b64?: string; assetId?: string; error?: string } {
+  if (!input) return {};
+  if (typeof input === "string") {
+    const m = input.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+    return { b64: m ? m[1] : input };
+  }
+  if (input.assetId) {
+    const found = getMediaAssetForUser(input.assetId, userId);
+    if (!found || !fs.existsSync(found.diskPath)) {
+      return { error: `Keyframe image asset not found: ${input.assetId}` };
+    }
+    return {
+      b64: fs.readFileSync(found.diskPath).toString("base64"),
+      assetId: input.assetId,
+    };
+  }
+  if (input.dataUrl) {
+    const m = input.dataUrl.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+    return { b64: m ? m[1] : input.dataUrl };
+  }
+  return {};
+}
+
+function snapMultipleOf32(v: unknown, fallback: number, minVal = 128, maxVal = 1280): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const clamped = Math.max(minVal, Math.min(maxVal, Math.round(n)));
+  return Math.max(minVal, Math.round(clamped / 32) * 32);
+}
+
+function snapFrames8kPlus1(v: unknown, fallback = 49): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const clamped = Math.max(9, Math.min(257, Math.round(n)));
+  const k = Math.max(1, Math.round((clamped - 1) / 8));
+  return k * 8 + 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* GET /api/videos/jobs — Poll user's active & recent video jobs       */
+/* ------------------------------------------------------------------ */
+
+router.get("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+  return res.json({ jobs: listVideoJobsForUser(userId) });
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /api/videos/jobs — Start background video generation job       */
+/* ------------------------------------------------------------------ */
+
+router.post("/jobs", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const {
+      model,
+      prompt,
+      negative_prompt,
+      width,
+      height,
+      num_frames,
+      fps,
+      steps,
+      guidance_scale,
+      audio_guidance_scale,
+      seed,
+      randomize,
+      audio,
+      start_image,
+      end_image,
+      start_strength,
+      end_strength,
+    } = req.body as Record<string, unknown>;
+
+    const promptStr = typeof prompt === "string" ? prompt.trim() : "";
+    const startKf = resolveKeyframeB64(
+      start_image as { assetId?: string; dataUrl?: string } | string | undefined,
+      userId,
+    );
+    if (startKf.error) return res.status(404).json({ error: startKf.error });
+
+    const endKf = resolveKeyframeB64(
+      end_image as { assetId?: string; dataUrl?: string } | string | undefined,
+      userId,
+    );
+    if (endKf.error) return res.status(404).json({ error: endKf.error });
+
+    if (!promptStr && !startKf.b64) {
+      return res.status(400).json({ error: "`prompt` or `start_image` is required" });
+    }
+
+    const resolved = selectVideoModel(typeof model === "string" ? model : undefined);
+    if (!resolved) {
+      return res.status(503).json({
+        error: "No video generation model is configured on this gateway (expected LTX-2.5).",
+      });
+    }
+
+    const mode: VideoJobMode =
+      startKf.b64 && endKf.b64 ? "transition" : startKf.b64 ? "i2v" : "t2v";
+
+    const finalWidth = snapMultipleOf32(width, 768);
+    const finalHeight = snapMultipleOf32(height, 512);
+    const finalFrames = snapFrames8kPlus1(num_frames, 49);
+    const finalFps =
+      typeof fps === "number" && Number.isFinite(fps) && fps >= 8 && fps <= 60
+        ? fps
+        : 24;
+
+    const job = startVideoJob({
+      userId,
+      mode,
+      modelName: resolved.modelName,
+      baseUrl: resolved.baseUrl,
+      prompt: promptStr,
+      negativePrompt:
+        typeof negative_prompt === "string" && negative_prompt.trim()
+          ? negative_prompt.trim()
+          : undefined,
+      width: finalWidth,
+      height: finalHeight,
+      numFrames: finalFrames,
+      fps: finalFps,
+      steps: typeof steps === "number" && steps > 0 ? Math.round(steps) : undefined,
+      guidanceScale:
+        typeof guidance_scale === "number" && guidance_scale > 0
+          ? guidance_scale
+          : undefined,
+      audioGuidanceScale:
+        typeof audio_guidance_scale === "number" && audio_guidance_scale > 0
+          ? audio_guidance_scale
+          : undefined,
+      seed: typeof seed === "number" && Number.isFinite(seed) ? Math.floor(seed) : undefined,
+      randomize: randomize !== false,
+      enableAudio: audio !== false,
+      startImageB64: startKf.b64,
+      endImageB64: endKf.b64,
+      startAssetId: startKf.assetId,
+      endAssetId: endKf.assetId,
+      startStrength:
+        typeof start_strength === "number"
+          ? Math.max(0, Math.min(1, start_strength))
+          : undefined,
+      endStrength:
+        typeof end_strength === "number"
+          ? Math.max(0, Math.min(1, end_strength))
+          : undefined,
+      executeUpstream: (upstreamPath, body, gatewayRequestId, signal) =>
+        proxyVideoRequest(
+          resolved.baseUrl,
+          upstreamPath,
+          body,
+          gatewayRequestId,
+          signal,
+        ),
+    });
+
+    return res.status(202).json({ job });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("Error starting video job:", msg);
+    return res.status(500).json({ error: msg });
+  }
+});
+
+router.post("/jobs/:jobId/cancel", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+  const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+  const result = cancelVideoJobForUser(jobId, userId);
+  if (!result) {
+    return res.status(404).json({ error: "Video job not found" });
+  }
+  return res.json({
+    job: result.job,
+    gatewayRequestId: result.gatewayRequestId,
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* GET /api/videos — Paginated user video library                      */
+/* ------------------------------------------------------------------ */
+
+router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const onlyDeleted = req.query.onlyDeleted === "true";
+    const parsedLimit = parseInt(String(req.query.limit ?? "40"), 10);
+    const parsedOffset = parseInt(String(req.query.offset ?? "0"), 10);
+    const limit = Number.isNaN(parsedLimit) ? 40 : Math.min(100, Math.max(1, parsedLimit));
+    const offset = Number.isNaN(parsedOffset) ? 0 : Math.max(0, parsedOffset);
+
+    const queryOpts = { kind: "video" as const, onlyDeleted };
+    const assets = listMediaAssetsForUser(userId, { ...queryOpts, limit, offset });
+    const total = countMediaAssetsForUser(userId, queryOpts);
+
+    return res.json({
+      assets: assets.map((a) => ({
+        assetId: a.id,
+        url: a.url,
+        thumbUrl: a.thumbUrl,
+        kind: a.kind,
+        mimeType: a.mimeType,
+        width: a.width,
+        height: a.height,
+        sizeBytes: a.sizeBytes,
+        createdAt: a.createdAt,
+        deletedAt: a.deletedAt,
+        conversationId: a.conversationId,
+        metadata: a.metadata,
+      })),
+      total,
+      limit,
+      offset,
+    });
+  } catch (error) {
+    console.error("Error listing videos:", error);
+    return res.status(500).json({ error: "Failed to list videos" });
+  }
+});
+
+router.delete("/trash", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+  const deleted = emptyTrashForUser(userId, "video");
+  return res.json({ deleted });
+});
+
+router.delete("/:assetId", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+  const assetId = Array.isArray(req.params.assetId)
+    ? req.params.assetId[0]
+    : req.params.assetId;
+  const purge = req.query.purge === "true";
+  const deleted = deleteMediaAssetForUser(assetId, userId, { purge });
+  if (!deleted) {
+    return res.status(404).json({ error: "Video asset not found" });
+  }
+  return res.json({ deleted: true });
+});
+
+router.post("/restore/:assetId", requireAuth, (req: SessionRequest, res: Response) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+  const assetId = Array.isArray(req.params.assetId)
+    ? req.params.assetId[0]
+    : req.params.assetId;
+  const restored = restoreMediaAsset(assetId, userId);
+  if (!restored) {
+    return res.status(404).json({ error: "Video asset not found or not in trash" });
+  }
+  return res.json({ restored: true });
+});
+
+export default router;

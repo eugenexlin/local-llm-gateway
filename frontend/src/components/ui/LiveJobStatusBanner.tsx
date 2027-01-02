@@ -10,6 +10,7 @@ import {
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import QueueIcon from "@mui/icons-material/Queue";
 import ImageIcon from "@mui/icons-material/Image";
+import MovieIcon from "@mui/icons-material/Movie";
 import HourglassTopIcon from "@mui/icons-material/HourglassTop";
 import CancelIcon from "@mui/icons-material/Cancel";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
@@ -20,7 +21,7 @@ export interface LiveJobStatusBannerProps {
   targetModel: string;
   active: boolean;
   hasFirstToken?: boolean;
-  kind?: "chat" | "image";
+  kind?: "chat" | "image" | "video";
   denoiseEtaSec?: number | null;
   denoiseSecPerStep?: number | null;
   needsHotSwap?: boolean;
@@ -35,12 +36,32 @@ const IMAGE_STAGES = [
   { key: "vae", label: "VAE Decode" },
 ];
 
+const VIDEO_STAGES = [
+  { key: "text_encode", label: "Text Encode" },
+  { key: "image_encode", label: "Keyframe Encode" },
+  { key: "denoising", label: "AV Denoise" },
+  { key: "video_decode", label: "Video VAE" },
+  { key: "audio_decode", label: "Audio Vocoder" },
+  { key: "muxing", label: "Mux MP4" },
+];
+
 function matchImageStageIndex(stage: string): number {
   const s = (stage || "").toLowerCase();
   if (s.includes("text")) return 0;
   if (s.includes("ref") || s.includes("image")) return 1;
   if (s.includes("denois") || s.includes("dit") || s.includes("step")) return 2;
   if (s.includes("vae") || s.includes("decod")) return 3;
+  return -1;
+}
+
+function matchVideoStageIndex(stage: string): number {
+  const s = (stage || "").toLowerCase();
+  if (s.includes("text")) return 0;
+  if (s.includes("image") || s.includes("keyframe")) return 1;
+  if (s.includes("denois") || s.includes("dit") || s.includes("step")) return 2;
+  if (s.includes("video")) return 3;
+  if (s.includes("audio") || s.includes("vocod")) return 4;
+  if (s.includes("mux") || s.includes("encod")) return 5;
   return -1;
 }
 
@@ -53,29 +74,42 @@ interface ImageStageChip {
 }
 
 /**
- * Resolve the per-pipeline stage chips shown under the image generation banner.
+ * Resolve the per-pipeline stage chips shown under the image/video generation banner.
  * Prefers the server-supplied `stages[]` array (which includes labels +
- * per-stage %). Falls back to the legacy IMAGE_STAGES heuristic derived from
+ * per-stage %). Falls back to the legacy stage heuristics derived from
  * the current `stage` string when the new field is absent.
  */
-function resolveImageStageChips(imgProg: {
-  stage?: string;
-  stage_label?: string;
-  stages?: { key: string; label: string; progress_percent: number }[];
-}): ImageStageChip[] {
+function resolveMediaStageChips(
+  imgProg: {
+    stage?: string;
+    stage_label?: string;
+    stages?: {
+      name?: string;
+      key?: string;
+      label: string;
+      status?: string;
+      progress_percent: number;
+    }[];
+  },
+  isVideo: boolean,
+): ImageStageChip[] {
   if (Array.isArray(imgProg.stages) && imgProg.stages.length > 0) {
     const activeKey = (imgProg.stage || "").toLowerCase();
     return imgProg.stages.map((s, idx) => {
-      const key = (s.key || "").toLowerCase();
-      const isCurrent = key === activeKey
-        ? true
-        : idx === imgProg.stages!.length - 1 && !activeKey;
-      const isDone = typeof s.progress_percent === "number"
-        ? s.progress_percent >= 99.5
-        : false;
+      const rawKey = s.name || s.key || `stage_${idx}`;
+      const key = rawKey.toLowerCase();
+      const isCurrent =
+        s.status === "running" ||
+        (s.status !== "completed" &&
+          (key === activeKey || (idx === imgProg.stages!.length - 1 && !activeKey)));
+      const isDone =
+        s.status === "completed" ||
+        (!isCurrent &&
+          typeof s.progress_percent === "number" &&
+          s.progress_percent >= 99.5);
       return {
-        key: s.key || `stage_${idx}`,
-        label: s.label || s.key || `Stage ${idx + 1}`,
+        key: rawKey,
+        label: s.label || rawKey || `Stage ${idx + 1}`,
         progressPercent: s.progress_percent,
         isCurrent,
         isDone: !isCurrent && isDone,
@@ -83,8 +117,11 @@ function resolveImageStageChips(imgProg: {
     });
   }
 
-  const activeIdx = matchImageStageIndex(imgProg.stage || "");
-  return IMAGE_STAGES.map((st, idx) => ({
+  const fallbackStages = isVideo ? VIDEO_STAGES : IMAGE_STAGES;
+  const activeIdx = isVideo
+    ? matchVideoStageIndex(imgProg.stage || "")
+    : matchImageStageIndex(imgProg.stage || "");
+  return fallbackStages.map((st, idx) => ({
     key: st.key,
     label: imgProg.stage_label && idx === activeIdx ? imgProg.stage_label : st.label,
     isCurrent: idx === activeIdx,
@@ -109,6 +146,12 @@ function formatHotSwapPhase(phase?: string | null): string {
       return "Loading text encoder";
     case "loading_vae":
       return "Loading VAE";
+    case "loading_video_vae":
+      return "Loading video VAE";
+    case "loading_audio_vae":
+      return "Loading audio VAE & vocoder";
+    case "loading_connectors":
+      return "Loading text connectors";
     case "loading_patcher":
       return "Loading patcher";
     case "loading_vision_encoder":
@@ -196,8 +239,13 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
     job?.state === "queued" ||
       (!job && (status?.aheadCount ?? 0) > 0 && !imgProg?.active),
   );
-  const isImageActive = Boolean(
-    imgProg?.active && (kind === "image" || job?.kind === "image"),
+  const isVideo = kind === "video" || job?.kind === "video";
+  const isMediaActive = Boolean(
+    imgProg?.active &&
+      (kind === "image" ||
+        kind === "video" ||
+        job?.kind === "image" ||
+        job?.kind === "video"),
   );
 
   // If this model is not backed by a flex-rocm instance and we have no telemetry status, stay unobtrusive
@@ -403,8 +451,8 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
     );
   }
 
-  // 4. Active Image Generation / Edit Pipeline
-  if (isImageActive && imgProg) {
+  // 4. Active Image / Video Generation Pipeline
+  if (isMediaActive && imgProg) {
     const hasSteps = imgProg.total_steps > 0;
     // Prefer the server-reported overall progress when available; otherwise
     // fall back to the legacy current_step / total_steps ratio.
@@ -417,10 +465,14 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
       : 0;
     const primaryPct = serverPct ?? stepPct;
     const hasPrimaryProgress = serverPct !== null || hasSteps;
-    const stageChips = resolveImageStageChips(imgProg);
+    const stageChips = resolveMediaStageChips(imgProg, isVideo);
     const currentChip = stageChips.find((chip) => chip.isCurrent);
     const stageLabel =
-      imgProg.stage_label || currentChip?.label || imgProg.stage || "image pipeline";
+      imgProg.stage_label ||
+      currentChip?.label ||
+      imgProg.stage ||
+      (isVideo ? "video pipeline" : "image pipeline");
+    const accentColor = isVideo ? "info" : "secondary";
 
     return (
       <Paper
@@ -429,7 +481,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
           p: 1.5,
           mb: 1,
           borderRadius: 2,
-          borderColor: "secondary.main",
+          borderColor: `${accentColor}.main`,
           bgcolor: "background.paper",
         }}
       >
@@ -444,11 +496,15 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
           }}
         >
           <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-            <ImageIcon sx={{ fontSize: 18, color: "secondary.main" }} />
+            {isVideo ? (
+              <MovieIcon sx={{ fontSize: 18, color: "info.main" }} />
+            ) : (
+              <ImageIcon sx={{ fontSize: 18, color: "secondary.main" }} />
+            )}
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
-              {hasSteps
+              {hasSteps && (!isVideo || (imgProg.stage || "").toLowerCase().includes("denois")) && !stageLabel.includes("(")
                 ? `${stageLabel} (Step ${imgProg.current_step} / ${imgProg.total_steps})`
-                : `${stageLabel}...`}
+                : stageLabel}
             </Typography>
             {imgProg.width > 0 && imgProg.height > 0 && (
               <Chip
@@ -468,7 +524,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
               key={sc.key}
               size="small"
               label={sc.label}
-              color={sc.isCurrent ? "secondary" : sc.isDone ? "success" : "default"}
+              color={sc.isCurrent ? accentColor : sc.isDone ? "success" : "default"}
               variant={sc.isCurrent || sc.isDone ? "filled" : "outlined"}
               sx={{ height: 20, fontSize: "0.68rem" }}
             />
@@ -478,7 +534,7 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
         <LinearProgress
           variant={hasPrimaryProgress ? "determinate" : "indeterminate"}
           value={hasPrimaryProgress ? primaryPct : undefined}
-          color="secondary"
+          color={accentColor}
           sx={{ height: 8, borderRadius: 4, mb: 0.75 }}
         />
 
@@ -543,9 +599,11 @@ const LiveJobStatusBanner: React.FC<LiveJobStatusBannerProps> = ({
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <HourglassTopIcon sx={{ fontSize: 17, color: "primary.main" }} />
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
-            {kind === "image"
-              ? `Preparing image job on ${targetModel}...`
-              : `Prefilling prompt on ${targetModel}...`}
+            {kind === "video"
+              ? `Preparing video job on ${targetModel}...`
+              : kind === "image"
+                ? `Preparing image job on ${targetModel}...`
+                : `Prefilling prompt on ${targetModel}...`}
           </Typography>
           {job && (
             <Typography

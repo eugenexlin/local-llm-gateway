@@ -1303,17 +1303,26 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
     const kindParam = req.query.kind as string | string[] | undefined;
+    const mediaParam = typeof req.query.media === "string" ? req.query.media.toLowerCase() : "all";
     let kinds: import("../utils/mediaStore").MediaAssetKind[] | undefined;
     let includeStandaloneUploads = false;
     if (kindParam) {
-      const valid = ["upload", "mask", "generated", "edited"];
+      const valid = ["upload", "mask", "generated", "edited", "video"];
       const arr = Array.isArray(kindParam) ? kindParam : [kindParam];
       kinds = arr.filter((k) => valid.includes(k)) as typeof kinds;
     }
-    // Default: studio creations + standalone studio uploads (excludes chat attachments)
+    // Default: unified gallery (photos + videos + standalone studio uploads; excludes chat attachments)
     if (!kinds || kinds.length === 0) {
-      kinds = ["generated", "edited"];
-      includeStandaloneUploads = true;
+      if (mediaParam === "video") {
+        kinds = ["video"];
+        includeStandaloneUploads = false;
+      } else if (mediaParam === "image") {
+        kinds = ["generated", "edited"];
+        includeStandaloneUploads = true;
+      } else {
+        kinds = ["generated", "edited", "video"];
+        includeStandaloneUploads = true;
+      }
     }
 
     const conversationId =

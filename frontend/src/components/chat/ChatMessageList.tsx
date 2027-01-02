@@ -1,17 +1,17 @@
-import React, { useRef, useLayoutEffect, useCallback, useState } from "react";
-import { Box, Button, Fade, Typography } from "@mui/material";
-import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
+import React, { useRef, useLayoutEffect, useEffect, useCallback } from "react";
+import { Box, Typography } from "@mui/material";
 import ChatMessage from "./ChatMessage";
 import ChatDots from "./ChatDots";
 import { useChat } from "../../context/ChatContext";
 import { useStickyScroll } from "../../hooks/useStickyScroll";
-import { sharedGlassStyle } from "../../utils/styles";
 
 const getMainContent = () => document.getElementById("main-content");
 
 interface ChatMessageListProps {
   onMobileClose?: () => void;
   highlightIndex?: number | null;
+  onShowJumpButtonChange?: (show: boolean) => void;
+  jumpToBottomRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 const ChatMessageList: React.FC<ChatMessageListProps> = (
@@ -25,9 +25,8 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
     createConversation,
     scrollState,
   } = useChat();
-  const { highlightIndex } = props;
+  const { highlightIndex, onShowJumpButtonChange, jumpToBottomRef } = props;
 
-  const [showJumpButton, setShowJumpButton] = useState(false);
   const isPinnedMirrorRef = useRef(true);
 
   const updateTargetMessageIndex = useCallback(
@@ -36,7 +35,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
         0,
         el.scrollHeight - el.scrollTop - el.clientHeight,
       );
-      setShowJumpButton(!isPinnedMirrorRef.current && distFromBottom > 48);
+      onShowJumpButtonChange?.(!isPinnedMirrorRef.current && distFromBottom > 48);
 
       // because we want to target the element in the middle of screen calculate it
       const userMessageIndices = messages
@@ -68,21 +67,27 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
         scrollState.targetMessageIndex = closestIndex;
       }
     },
-    [messages, scrollState],
+    [messages, scrollState, onShowJumpButtonChange],
   );
 
-  const handlePinChange = useCallback((pinned: boolean) => {
-    isPinnedMirrorRef.current = pinned;
-    if (pinned) {
-      setShowJumpButton(false);
-    } else {
-      const el = getMainContent();
-      if (el) {
-        const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-        setShowJumpButton(dist > 48);
+  const handlePinChange = useCallback(
+    (pinned: boolean) => {
+      isPinnedMirrorRef.current = pinned;
+      if (pinned) {
+        onShowJumpButtonChange?.(false);
+      } else {
+        const el = getMainContent();
+        if (el) {
+          const dist = Math.max(
+            0,
+            el.scrollHeight - el.scrollTop - el.clientHeight,
+          );
+          onShowJumpButtonChange?.(dist > 48);
+        }
       }
-    }
-  }, []);
+    },
+    [onShowJumpButtonChange],
+  );
 
   const { scrollToBottomIfPinned, pinToBottom } = useStickyScroll({
     getElement: getMainContent,
@@ -90,6 +95,20 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
     onScroll: updateTargetMessageIndex,
     onPinChange: handlePinChange,
   });
+
+  useEffect(() => {
+    if (!jumpToBottomRef) return;
+    jumpToBottomRef.current = pinToBottom;
+    return () => {
+      jumpToBottomRef.current = null;
+    };
+  }, [jumpToBottomRef, pinToBottom]);
+
+  useEffect(() => {
+    return () => {
+      onShowJumpButtonChange?.(false);
+    };
+  }, [onShowJumpButtonChange]);
 
   const activeConversationId = activeConversation?.id ?? "";
   const prevConversationIdRef = useRef<string>(activeConversationId);
@@ -242,45 +261,6 @@ const ChatMessageList: React.FC<ChatMessageListProps> = (
                 </Box>
               </Box>
             )}
-          {messages.length > 0 && (
-            <Fade in={showJumpButton} unmountOnExit>
-              <Box
-                sx={{
-                  position: "sticky",
-                  bottom: 12,
-                  zIndex: 1100,
-                  display: "flex",
-                  justifyContent: "center",
-                  pointerEvents: "none",
-                  mt: 1,
-                }}
-              >
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={pinToBottom}
-                  endIcon={<KeyboardArrowDownIcon fontSize="small" />}
-                  sx={{
-                    ...sharedGlassStyle,
-                    pointerEvents: "auto",
-                    borderRadius: "999px",
-                    px: 1.75,
-                    py: 0.4,
-                    textTransform: "none",
-                    fontSize: "0.75rem",
-                    fontWeight: 600,
-                    color: "text.primary",
-                    borderColor: "divider",
-                    boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
-                  }}
-                >
-                  {streamingConversationId === activeConversation?.id
-                    ? "Latest output"
-                    : "Jump to bottom"}
-                </Button>
-              </Box>
-            </Fade>
-          )}
         </>
       )}
     </Box>

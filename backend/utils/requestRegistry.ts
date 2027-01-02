@@ -1,7 +1,7 @@
 import * as crypto from "crypto";
 
 export type RequestSource = "api" | "web";
-export type RequestKind = "chat" | "image" | "other";
+export type RequestKind = "chat" | "image" | "video" | "other";
 
 export interface TrackedRequestOwnership {
   requestId: string;

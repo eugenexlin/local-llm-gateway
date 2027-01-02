@@ -13,7 +13,7 @@ import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import FileUploadIcon from "@mui/icons-material/FileUpload";
 import ImageIcon from "@mui/icons-material/Image";
 import RefreshIcon from "@mui/icons-material/Refresh";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset, type GalleryMediaFilter } from "../../hooks/useImageApi";
 import { groupAssetsByDate } from "../../utils/justifiedLayout";
 import { useGallerySelection } from "../../hooks/useGallerySelection";
 import { usePinchColumns } from "../../hooks/usePinchColumns";
@@ -31,7 +31,11 @@ export interface GalleryViewProps {
   hasMore: boolean;
   error: string | null;
   trashTab: boolean;
+  mediaFilter: GalleryMediaFilter;
+  onMediaFilterChange: (next: GalleryMediaFilter) => void;
+  hasVideoModels: boolean;
   pickerMode: boolean;
+  pickerPrompt?: string;
   pickedAssetIds: Set<string>;
   shimmer?: ShimmerPlaceholder | null;
   uploading?: boolean;
@@ -46,6 +50,8 @@ export interface GalleryViewProps {
   onCancelPicker: () => void;
   onSelectionModeChange: (active: boolean) => void;
   onUseSelectedAsRef: (assets: GalleryAsset[]) => void;
+  onAnimateSelected?: (asset: GalleryAsset) => void;
+  onTransitionSelected?: (startAsset: GalleryAsset, endAsset: GalleryAsset) => void;
   onDownloadAssets: (assets: GalleryAsset[]) => void;
   onBulkDelete: (assetIds: string[]) => void;
   onBulkPurge: (assetIds: string[]) => void;
@@ -65,7 +71,11 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   hasMore,
   error,
   trashTab,
+  mediaFilter,
+  onMediaFilterChange,
+  hasVideoModels,
   pickerMode,
+  pickerPrompt,
   pickedAssetIds,
   shimmer,
   uploading = false,
@@ -80,6 +90,8 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   onCancelPicker,
   onSelectionModeChange,
   onUseSelectedAsRef,
+  onAnimateSelected,
+  onTransitionSelected,
   onDownloadAssets,
   onBulkDelete,
   onBulkPurge,
@@ -145,9 +157,10 @@ const GalleryView: React.FC<GalleryViewProps> = ({
   }, []);
 
   const visibleAssets = useMemo(() => {
+    const base = pickerMode ? assets.filter((a) => !isVideoAsset(a)) : assets;
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return assets;
-    return assets.filter((a) => {
+    if (!q) return base;
+    return base.filter((a) => {
       const prompt = typeof a.metadata?.prompt === "string" ? a.metadata.prompt.toLowerCase() : "";
       const model = typeof a.metadata?.model === "string" ? a.metadata.model.toLowerCase() : "";
       const name =
@@ -156,7 +169,7 @@ const GalleryView: React.FC<GalleryViewProps> = ({
           : "";
       return prompt.includes(q) || model.includes(q) || name.includes(q);
     });
-  }, [assets, searchQuery]);
+  }, [assets, pickerMode, searchQuery]);
 
   const dateGroups = useMemo(() => {
     const grouped = groupAssetsByDate(visibleAssets, trashTab);
@@ -216,6 +229,16 @@ const GalleryView: React.FC<GalleryViewProps> = ({
     [orderedAssets, selection.selected],
   );
 
+  const selectedPhotos = useMemo(
+    () => selectedAssets.filter((a) => !isVideoAsset(a)),
+    [selectedAssets],
+  );
+  const allSelectedArePhotos =
+    selectedAssets.length > 0 && selectedPhotos.length === selectedAssets.length;
+  const canUseAsRef = !trashTab && allSelectedArePhotos && selectedPhotos.length <= 4;
+  const canAnimate = !trashTab && hasVideoModels && allSelectedArePhotos && selectedPhotos.length === 1;
+  const canTransition = !trashTab && hasVideoModels && allSelectedArePhotos && selectedPhotos.length === 2;
+
   const allSelected =
     orderedAssets.length > 0 && selection.selected.size === orderedAssets.length;
 
@@ -262,12 +285,33 @@ const GalleryView: React.FC<GalleryViewProps> = ({
         allSelected={allSelected}
         isTrash={trashTab}
         isMobile={isMobile}
+        canUseAsRef={canUseAsRef}
+        canAnimate={canAnimate}
+        canTransition={canTransition}
         onClear={selection.clearSelection}
         onSelectAllToggle={() => (allSelected ? selection.clearSelection() : selection.selectAll())}
         onUseAsRef={() => {
-          onUseSelectedAsRef(selectedAssets);
+          onUseSelectedAsRef(selectedPhotos);
           selection.clearSelection();
         }}
+        onAnimate={
+          onAnimateSelected
+            ? () => {
+                if (selectedPhotos[0]) onAnimateSelected(selectedPhotos[0]);
+                selection.clearSelection();
+              }
+            : undefined
+        }
+        onTransition={
+          onTransitionSelected
+            ? () => {
+                if (selectedPhotos[0] && selectedPhotos[1]) {
+                  onTransitionSelected(selectedPhotos[0], selectedPhotos[1]);
+                }
+                selection.clearSelection();
+              }
+            : undefined
+        }
         onDownload={() => onDownloadAssets(selectedAssets)}
         onDelete={() => {
           onBulkDelete(selectedAssets.map((a) => a.assetId));
@@ -290,6 +334,9 @@ const GalleryView: React.FC<GalleryViewProps> = ({
         hasAssets={orderedAssets.length > 0}
         uploading={uploading}
         pickerMode={pickerMode}
+        pickerPrompt={pickerPrompt}
+        mediaFilter={mediaFilter}
+        onMediaFilterChange={onMediaFilterChange}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onTabChange={onTabChange}

@@ -137,11 +137,19 @@ function AppContent() {
           <Route path="/ara-studio" element={<AraStudio />} />
           <Route path="/models" element={<Models />} />
           <Route path="/chat" element={<ChatPage />} />
-          <Route path="/images" element={<ImageStudio />} />
-          <Route path="/images/trash" element={<ImageStudio />} />
+          <Route path="/gallery" element={<ImageStudio />} />
+          <Route path="/gallery/trash" element={<ImageStudio />} />
+          <Route path="/gallery/view/:assetId" element={<ImageStudio />} />
+          <Route path="/gallery/trash/view/:assetId" element={<ImageStudio />} />
+          <Route path="/gallery/edit/:assetId" element={<PhotoEditorPage />} />
+          {/* Backwards-compatible redirects from legacy /images and /videos URLs */}
+          <Route path="/images" element={<Navigate to="/gallery" replace />} />
+          <Route path="/images/trash" element={<Navigate to="/gallery/trash" replace />} />
           <Route path="/images/view/:assetId" element={<ImageStudio />} />
           <Route path="/images/trash/view/:assetId" element={<ImageStudio />} />
           <Route path="/images/edit/:assetId" element={<PhotoEditorPage />} />
+          <Route path="/videos" element={<Navigate to="/gallery" replace />} />
+          <Route path="/videos/trash" element={<Navigate to="/gallery/trash" replace />} />
         </Route>
         <Route path="*" element={<NotFoundRoute />} />
       </Routes>

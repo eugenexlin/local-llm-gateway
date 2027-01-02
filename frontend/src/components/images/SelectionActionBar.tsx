@@ -6,6 +6,7 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
 import RestoreIcon from "@mui/icons-material/Restore";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
+import MovieIcon from "@mui/icons-material/Movie";
 import DoneAllIcon from "@mui/icons-material/DoneAll";
 import { sharedFrostGlassStyle } from "../../utils/styles";
 
@@ -14,9 +15,14 @@ interface SelectionActionBarProps {
   allSelected: boolean;
   isTrash: boolean;
   isMobile: boolean;
+  canUseAsRef: boolean;
+  canAnimate: boolean;
+  canTransition: boolean;
   onClear: () => void;
   onSelectAllToggle: () => void;
   onUseAsRef: () => void;
+  onAnimate?: () => void;
+  onTransition?: () => void;
   onDownload: () => void;
   onDelete: () => void;
   onPurge: () => void;
@@ -28,17 +34,20 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
   allSelected,
   isTrash,
   isMobile,
+  canUseAsRef,
+  canAnimate,
+  canTransition,
   onClear,
   onSelectAllToggle,
   onUseAsRef,
+  onAnimate,
+  onTransition,
   onDownload,
   onDelete,
   onPurge,
   onRestore,
 }) => {
   if (selectedCount === 0) return null;
-
-  const canUseAsRef = !isTrash && selectedCount >= 1 && selectedCount <= 4;
 
   return (
     <Portal>
@@ -103,6 +112,30 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
                 onClick={onUseAsRef}
               >
                 Edit / Use as Ref
+              </Button>
+            )}
+
+            {canAnimate && onAnimate && (
+              <Button
+                size="small"
+                variant="contained"
+                color="info"
+                startIcon={<MovieIcon />}
+                onClick={onAnimate}
+              >
+                Animate
+              </Button>
+            )}
+
+            {canTransition && onTransition && (
+              <Button
+                size="small"
+                variant="contained"
+                color="info"
+                startIcon={<MovieIcon />}
+                onClick={onTransition}
+              >
+                Start -&gt; End Video
               </Button>
             )}
 
@@ -176,6 +209,28 @@ const SelectionActionBar: React.FC<SelectionActionBarProps> = ({
               onClick={onUseAsRef}
             >
               Use as Ref
+            </Button>
+          )}
+
+          {canAnimate && onAnimate && (
+            <Button
+              size="small"
+              color="info"
+              startIcon={<MovieIcon />}
+              onClick={onAnimate}
+            >
+              Animate
+            </Button>
+          )}
+
+          {canTransition && onTransition && (
+            <Button
+              size="small"
+              color="info"
+              startIcon={<MovieIcon />}
+              onClick={onTransition}
+            >
+              Transition
             </Button>
           )}
 

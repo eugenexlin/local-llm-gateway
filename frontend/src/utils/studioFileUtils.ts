@@ -1,4 +1,4 @@
-import type { GalleryAsset, StudioUploadItem } from "../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset, type StudioUploadItem } from "../hooks/useImageApi";
 
 export function readFileAsUploadItem(file: File): Promise<StudioUploadItem> {
   return new Promise((resolve, reject) => {
@@ -24,7 +24,16 @@ export function readFileAsUploadItem(file: File): Promise<StudioUploadItem> {
 export function triggerAssetDownload(asset: GalleryAsset): void {
   const a = document.createElement("a");
   a.href = asset.url;
-  a.download = `image-${asset.assetId}.png`;
+  if (isVideoAsset(asset)) {
+    const ext = asset.mimeType.includes("webm")
+      ? "webm"
+      : asset.mimeType.includes("avi")
+        ? "avi"
+        : "mp4";
+    a.download = `video-${asset.assetId}.${ext}`;
+  } else {
+    a.download = `image-${asset.assetId}.png`;
+  }
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

@@ -1,6 +1,8 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Box, Typography } from "@mui/material";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import VolumeUpIcon from "@mui/icons-material/VolumeUp";
+import { isVideoAsset, type GalleryAsset } from "../../hooks/useImageApi";
 import { formatTrashDaysLeft } from "../../utils/justifiedLayout";
 import SelectionCheckIcon from "./SelectionCheckIcon";
 
@@ -45,11 +47,39 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
     onTileTouchStart,
     onNaturalDimensions,
   }) => {
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const isVideo = isVideoAsset(asset);
     const daysLeft = formatTrashDaysLeft(asset.deletedAt);
     const showCheckAtRest = !pickerMode && (isSelected || selectionMode);
     const toolName = typeof asset.metadata?.tool === "string" ? asset.metadata.tool : "";
     const isCutout = toolName === "cutout" || toolName === "smart_cutout";
     const imgSrc = asset.thumbUrl || asset.url;
+
+    const meta = asset.metadata || {};
+    const durationLabel =
+      typeof meta.duration_sec === "number" && meta.duration_sec > 0
+        ? `${meta.duration_sec.toFixed(1)}s`
+        : typeof meta.num_frames === "number" && typeof meta.fps === "number" && meta.fps > 0
+          ? `${(meta.num_frames / meta.fps).toFixed(1)}s`
+          : null;
+    const hasAudio = Boolean(meta.has_audio);
+
+    const handleMouseEnter = () => {
+      if (!isVideo || !canHover || pickerMode) return;
+      videoRef.current?.play().catch(() => undefined);
+    };
+
+    const handleMouseLeave = () => {
+      if (!isVideo) return;
+      const el = videoRef.current;
+      if (!el) return;
+      el.pause();
+      try {
+        el.currentTime = 0;
+      } catch {
+        // ignore seek errors before metadata loads
+      }
+    };
 
     return (
       <Box
@@ -57,6 +87,8 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
         data-asset-index={flatIndex}
         onClick={(e) => onTileClick(asset, flatIndex, e)}
         onMouseDown={(e) => onTileMouseDown?.(flatIndex, false, e)}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
         onTouchStart={(e) => onTileTouchStart?.(flatIndex, e)}
         onContextMenu={(e) => e.preventDefault()}
         sx={{
@@ -102,37 +134,97 @@ const GalleryTile: React.FC<GalleryTileProps> = React.memo(
             ...(isCutout ? { background: CHECKERBOARD_BG } : {}),
           }}
         >
-          <Box
-            component="img"
-            src={imgSrc}
-            alt={typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt.slice(0, 80) : "Gallery image"}
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            onError={(e) => {
-              const img = e.currentTarget;
-              if (asset.thumbUrl && img.src !== asset.url && !img.dataset.thumbFallback) {
-                img.dataset.thumbFallback = "1";
-                img.src = asset.url;
-              }
-            }}
-            onLoad={(e) => {
-              if ((!asset.width || !asset.height) && onNaturalDimensions) {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  onNaturalDimensions(asset.assetId, img.naturalWidth, img.naturalHeight);
+          {isVideo ? (
+            <Box
+              component="video"
+              ref={videoRef}
+              src={asset.url}
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                if ((!asset.width || !asset.height) && onNaturalDimensions) {
+                  const vid = e.currentTarget;
+                  if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                    onNaturalDimensions(asset.assetId, vid.videoWidth, vid.videoHeight);
+                  }
                 }
-              }
-            }}
-            sx={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              display: "block",
-              pointerEvents: "none",
-            }}
-          />
+              }}
+              sx={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                bgcolor: "#000",
+                pointerEvents: "none",
+              }}
+            />
+          ) : (
+            <Box
+              component="img"
+              src={imgSrc}
+              alt={typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt.slice(0, 80) : "Gallery image"}
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (asset.thumbUrl && img.src !== asset.url && !img.dataset.thumbFallback) {
+                  img.dataset.thumbFallback = "1";
+                  img.src = asset.url;
+                }
+              }}
+              onLoad={(e) => {
+                if ((!asset.width || !asset.height) && onNaturalDimensions) {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    onNaturalDimensions(asset.assetId, img.naturalWidth, img.naturalHeight);
+                  }
+                }
+              }}
+              sx={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                pointerEvents: "none",
+              }}
+            />
+          )}
         </Box>
+
+        {/* Video badge (top-right play + duration + audio icon) */}
+        {isVideo && (
+          <Box
+            sx={{
+              position: "absolute",
+              top: 6,
+              right: 6,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 0.35,
+              px: 0.75,
+              py: 0.2,
+              borderRadius: "9999px",
+              bgcolor: "rgba(0, 0, 0, 0.68)",
+              color: "#fff",
+              pointerEvents: "none",
+              backdropFilter: "blur(4px)",
+            }}
+          >
+            <PlayArrowIcon sx={{ fontSize: 13 }} />
+            {durationLabel && (
+              <Typography
+                variant="caption"
+                sx={{ fontSize: 11, fontWeight: 600, fontFamily: "monospace", lineHeight: 1.1 }}
+              >
+                {durationLabel}
+              </Typography>
+            )}
+            {hasAudio && <VolumeUpIcon sx={{ fontSize: 12, ml: 0.15, opacity: 0.9 }} />}
+          </Box>
+        )}
 
         {/* Subtle top-left gradient scrim so white check SVG stays readable on bright images */}
         {!pickerMode && (

@@ -1,0 +1,511 @@
+import React from "react";
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  Collapse,
+  FormControl,
+  FormControlLabel,
+  IconButton,
+  InputLabel,
+  MenuItem,
+  Paper,
+  Select,
+  Slider,
+  Switch,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from "@mui/material";
+import ClearIcon from "@mui/icons-material/Clear";
+import CollectionsIcon from "@mui/icons-material/Collections";
+import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
+import UploadFileIcon from "@mui/icons-material/UploadFile";
+import VolumeUpIcon from "@mui/icons-material/VolumeUp";
+import type { ModelConfig } from "../../types/metrics";
+import type { KeyframeSelection, VideoJobMode } from "../../hooks/useVideoApi";
+import ModeSegmentedToggle from "./ModeSegmentedToggle";
+
+export const VIDEO_RESOLUTION_PRESETS = [
+  { label: "768 x 512 (3:2 Landscape)", width: 768, height: 512 },
+  { label: "512 x 768 (2:3 Portrait)", width: 512, height: 768 },
+  { label: "832 x 480 (16:9 Wide)", width: 832, height: 480 },
+  { label: "640 x 640 (1:1 Square)", width: 640, height: 640 },
+  { label: "1024 x 576 (HD 16:9)", width: 1024, height: 576 },
+  { label: "384 x 256 (Fast Preview)", width: 384, height: 256 },
+];
+
+export const VIDEO_FRAME_PRESETS = [
+  { frames: 17, label: "17f (~0.7s preview)" },
+  { frames: 49, label: "49f (~2.0s)" },
+  { frames: 73, label: "73f (~3.0s)" },
+  { frames: 97, label: "97f (~4.0s)" },
+  { frames: 121, label: "121f (~5.0s)" },
+];
+
+export interface VideoDraftState {
+  mode: VideoJobMode;
+  model: string;
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  numFrames: number;
+  fps: number;
+  enableAudio: boolean;
+  steps: string;
+  guidanceScale: string;
+  seed: string;
+  randomize: boolean;
+  startStrength: number;
+  endStrength: number;
+  startKeyframe: KeyframeSelection | null;
+  endKeyframe: KeyframeSelection | null;
+}
+
+export const DEFAULT_VIDEO_DRAFT: VideoDraftState = {
+  mode: "t2v",
+  model: "",
+  prompt: "",
+  negativePrompt: "",
+  width: 768,
+  height: 512,
+  numFrames: 49,
+  fps: 24,
+  enableAudio: true,
+  steps: "",
+  guidanceScale: "",
+  seed: "",
+  randomize: true,
+  startStrength: 1.0,
+  endStrength: 1.0,
+  startKeyframe: null,
+  endKeyframe: null,
+};
+
+export interface VideoTabContentProps {
+  form: VideoDraftState;
+  onChange: (patch: Partial<VideoDraftState>) => void;
+  videoModels: ModelConfig[];
+  advanced: boolean;
+  onAdvancedChange: (adv: boolean) => void;
+  disabled: boolean;
+  apiError: string | null;
+  onPickKeyframeFromGallery: (target: "start" | "end") => void;
+}
+
+const KeyframeCard: React.FC<{
+  title: string;
+  selection: KeyframeSelection | null;
+  disabled: boolean;
+  onPickFromGallery: () => void;
+  onUpload: (sel: KeyframeSelection) => void;
+  onClear: () => void;
+}> = ({ title, selection, disabled, onPickFromGallery, onUpload, onClear }) => {
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      onUpload({ dataUrl, previewUrl: dataUrl, label: file.name });
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  return (
+    <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 1.5, bgcolor: "background.default" }}>
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 0.75 }}>
+        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+          {title}
+        </Typography>
+        {selection && (
+          <IconButton size="small" disabled={disabled} onClick={onClear} aria-label={`Clear ${title}`}>
+            <ClearIcon sx={{ fontSize: 15 }} />
+          </IconButton>
+        )}
+      </Box>
+
+      {selection ? (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
+          <Box
+            sx={{
+              width: 68,
+              height: 50,
+              borderRadius: 1,
+              overflow: "hidden",
+              bgcolor: "#000",
+              flexShrink: 0,
+            }}
+          >
+            <img
+              src={selection.previewUrl}
+              alt={selection.label}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          </Box>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Typography variant="caption" noWrap sx={{ display: "block", fontWeight: 500 }}>
+              {selection.label}
+            </Typography>
+            <Button
+              size="small"
+              variant="text"
+              disabled={disabled}
+              onClick={onPickFromGallery}
+              sx={{ p: 0, minWidth: 0, mt: 0.25, textTransform: "none" }}
+            >
+              Change from Gallery
+            </Button>
+          </Box>
+        </Box>
+      ) : (
+        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<CollectionsIcon fontSize="small" />}
+            disabled={disabled}
+            onClick={onPickFromGallery}
+            sx={{ textTransform: "none" }}
+          >
+            Pick from Gallery
+          </Button>
+          <Button
+            component="label"
+            size="small"
+            variant="outlined"
+            startIcon={<UploadFileIcon fontSize="small" />}
+            disabled={disabled}
+            sx={{ textTransform: "none" }}
+          >
+            Upload
+            <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handleFile} />
+          </Button>
+        </Box>
+      )}
+    </Paper>
+  );
+};
+
+const VideoTabContent: React.FC<VideoTabContentProps> = ({
+  form,
+  onChange,
+  videoModels,
+  advanced,
+  onAdvancedChange,
+  disabled,
+  apiError,
+  onPickKeyframeFromGallery,
+}) => {
+  const selectedModel = videoModels.find((m) => m.name === form.model);
+  const resKey = `${form.width}x${form.height}`;
+  const hasMatchingPreset = VIDEO_RESOLUTION_PRESETS.some(
+    (p) => `${p.width}x${p.height}` === resKey,
+  );
+
+  const promptPlaceholder =
+    form.mode === "t2v"
+      ? "Describe the scene, camera motion, lighting, and sound..."
+      : form.mode === "i2v"
+        ? "Describe how the starting photo should animate (motion, camera, sound)..."
+        : "Describe the motion connecting the start frame to the end frame...";
+
+  return (
+    <>
+      <ModeSegmentedToggle advanced={advanced} onChange={onAdvancedChange} fullWidth />
+
+      {/* Workflow Mode */}
+      <ToggleButtonGroup
+        exclusive
+        fullWidth
+        size="small"
+        value={form.mode}
+        disabled={disabled}
+        onChange={(_e, next: VideoJobMode | null) => {
+          if (next) onChange({ mode: next });
+        }}
+      >
+        <ToggleButton value="t2v">Text to Video</ToggleButton>
+        <ToggleButton value="i2v">Image to Video</ToggleButton>
+        <ToggleButton value="transition">Start -&gt; End</ToggleButton>
+      </ToggleButtonGroup>
+
+      {/* Prompt */}
+      <TextField
+        multiline
+        minRows={3}
+        maxRows={6}
+        fullWidth
+        disabled={disabled}
+        label={form.mode === "t2v" ? "Prompt" : "Motion & Audio Prompt (optional)"}
+        placeholder={promptPlaceholder}
+        value={form.prompt}
+        onChange={(e) => onChange({ prompt: e.target.value })}
+      />
+
+      {/* Video Model */}
+      <FormControl size="small" fullWidth disabled={disabled || videoModels.length === 0}>
+        <InputLabel>Video Model</InputLabel>
+        <Select
+          label="Video Model"
+          value={form.model}
+          onChange={(e) => onChange({ model: e.target.value })}
+        >
+          {videoModels.map((m) => (
+            <MenuItem key={m.name} value={m.name}>
+              {m.displayName || m.name}
+            </MenuItem>
+          ))}
+        </Select>
+      </FormControl>
+
+      {selectedModel?.capabilities && (
+        <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", mt: -1 }}>
+          {selectedModel.capabilities.text_to_video && (
+            <Chip size="small" label="T2V" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
+          )}
+          {selectedModel.capabilities.image_to_video && (
+            <Chip size="small" label="I2V" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
+          )}
+          {selectedModel.capabilities.keyframe_transition && (
+            <Chip size="small" label="Start -> End" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
+          )}
+          {selectedModel.capabilities.audio_generation && (
+            <Chip size="small" label="Stereo Audio" color="info" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
+          )}
+        </Box>
+      )}
+
+      {videoModels.length === 0 && (
+        <Alert severity="warning" sx={{ py: 0.5 }}>
+          No video models configured on this gateway.
+        </Alert>
+      )}
+
+      {/* Keyframe Slots */}
+      {(form.mode === "i2v" || form.mode === "transition") && (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <KeyframeCard
+            title="Start Frame (required)"
+            selection={form.startKeyframe}
+            disabled={disabled}
+            onPickFromGallery={() => onPickKeyframeFromGallery("start")}
+            onUpload={(sel) => onChange({ startKeyframe: sel })}
+            onClear={() => onChange({ startKeyframe: null })}
+          />
+          {form.mode === "transition" && (
+            <>
+              {form.startKeyframe && form.endKeyframe && (
+                <Box sx={{ display: "flex", justifyContent: "center", my: -0.5 }}>
+                  <Button
+                    size="small"
+                    variant="text"
+                    disabled={disabled}
+                    startIcon={<SwapHorizIcon fontSize="small" />}
+                    onClick={() =>
+                      onChange({
+                        startKeyframe: form.endKeyframe,
+                        endKeyframe: form.startKeyframe,
+                      })
+                    }
+                    sx={{ textTransform: "none", fontSize: "0.75rem" }}
+                  >
+                    Swap start &amp; end
+                  </Button>
+                </Box>
+              )}
+              <KeyframeCard
+                title="End Frame (required)"
+                selection={form.endKeyframe}
+                disabled={disabled}
+                onPickFromGallery={() => onPickKeyframeFromGallery("end")}
+                onUpload={(sel) => onChange({ endKeyframe: sel })}
+                onClear={() => onChange({ endKeyframe: null })}
+              />
+            </>
+          )}
+        </Box>
+      )}
+
+      {/* Resolution + Length + FPS */}
+      <FormControl size="small" fullWidth disabled={disabled}>
+        <InputLabel>Resolution</InputLabel>
+        <Select
+          label="Resolution"
+          value={hasMatchingPreset ? resKey : "custom"}
+          onChange={(e) => {
+            const val = String(e.target.value);
+            const found = VIDEO_RESOLUTION_PRESETS.find(
+              (p) => `${p.width}x${p.height}` === val,
+            );
+            if (found) onChange({ width: found.width, height: found.height });
+          }}
+        >
+          {VIDEO_RESOLUTION_PRESETS.map((p) => (
+            <MenuItem key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
+              {p.label}
+            </MenuItem>
+          ))}
+          {!hasMatchingPreset && (
+            <MenuItem value="custom">
+              Custom ({form.width} x {form.height})
+            </MenuItem>
+          )}
+        </Select>
+      </FormControl>
+
+      <Box sx={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 1 }}>
+        <FormControl size="small" fullWidth disabled={disabled}>
+          <InputLabel>Length</InputLabel>
+          <Select
+            label="Length"
+            value={form.numFrames}
+            onChange={(e) => onChange({ numFrames: Number(e.target.value) })}
+          >
+            {VIDEO_FRAME_PRESETS.map((p) => (
+              <MenuItem key={p.frames} value={p.frames}>
+                {p.label}
+              </MenuItem>
+            ))}
+            {!VIDEO_FRAME_PRESETS.some((p) => p.frames === form.numFrames) && (
+              <MenuItem value={form.numFrames}>{form.numFrames}f</MenuItem>
+            )}
+          </Select>
+        </FormControl>
+
+        <FormControl size="small" fullWidth disabled={disabled}>
+          <InputLabel>FPS</InputLabel>
+          <Select
+            label="FPS"
+            value={form.fps}
+            onChange={(e) => onChange({ fps: Number(e.target.value) })}
+          >
+            <MenuItem value={24}>24 fps</MenuItem>
+            <MenuItem value={25}>25 fps</MenuItem>
+            <MenuItem value={30}>30 fps</MenuItem>
+          </Select>
+        </FormControl>
+      </Box>
+
+      {/* Stereo Audio Toggle */}
+      <FormControlLabel
+        control={
+          <Switch
+            checked={form.enableAudio}
+            disabled={disabled}
+            onChange={(e) => onChange({ enableAudio: e.target.checked })}
+          />
+        }
+        label={
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+            <VolumeUpIcon fontSize="small" color={form.enableAudio ? "info" : "disabled"} />
+            <Typography variant="body2">Synchronized Stereo Audio</Typography>
+          </Box>
+        }
+      />
+
+      {/* Advanced Video Controls */}
+      <Collapse in={advanced} unmountOnExit={false}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, pt: 0.5 }}>
+          <TextField
+            size="small"
+            label="Negative Prompt"
+            placeholder="blurry, jittery, distorted..."
+            fullWidth
+            disabled={disabled}
+            value={form.negativePrompt}
+            onChange={(e) => onChange({ negativePrompt: e.target.value })}
+          />
+          <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1 }}>
+            <TextField
+              size="small"
+              type="number"
+              label="Steps (blank = default)"
+              placeholder="8 or 30"
+              disabled={disabled}
+              value={form.steps}
+              onChange={(e) => onChange({ steps: e.target.value })}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="Guidance Scale"
+              placeholder="1.0 or 3.0"
+              inputProps={{ step: 0.1 }}
+              disabled={disabled}
+              value={form.guidanceScale}
+              onChange={(e) => onChange({ guidanceScale: e.target.value })}
+            />
+          </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <TextField
+              size="small"
+              type="number"
+              label="Seed"
+              disabled={disabled || form.randomize}
+              value={form.seed}
+              onChange={(e) => onChange({ seed: e.target.value })}
+              sx={{ flex: 1 }}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={form.randomize}
+                  disabled={disabled}
+                  onChange={(e) => onChange({ randomize: e.target.checked })}
+                />
+              }
+              label={<Typography variant="caption">Random</Typography>}
+            />
+          </Box>
+          {(form.mode === "i2v" || form.mode === "transition") && (
+            <Box sx={{ px: 0.5 }}>
+              <Typography variant="caption" color="text.secondary">
+                Start Frame Strength: {form.startStrength.toFixed(2)}
+              </Typography>
+              <Slider
+                size="small"
+                min={0.1}
+                max={1.0}
+                step={0.05}
+                disabled={disabled}
+                value={form.startStrength}
+                onChange={(_e, v) => onChange({ startStrength: Number(v) })}
+              />
+              {form.mode === "transition" && (
+                <>
+                  <Typography variant="caption" color="text.secondary">
+                    End Frame Strength: {form.endStrength.toFixed(2)}
+                  </Typography>
+                  <Slider
+                    size="small"
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    disabled={disabled}
+                    value={form.endStrength}
+                    onChange={(_e, v) => onChange({ endStrength: Number(v) })}
+                  />
+                </>
+              )}
+            </Box>
+          )}
+        </Box>
+      </Collapse>
+
+      {apiError && (
+        <Typography variant="caption" color="error.main">
+          {apiError}
+        </Typography>
+      )}
+    </>
+  );
+};
+
+export default VideoTabContent;

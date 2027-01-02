@@ -9,7 +9,7 @@ import {
 } from "@mui/material";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset } from "../../hooks/useImageApi";
 import { sharedGlassStyle } from "../../utils/styles";
 import PhotoInfoPanel from "./PhotoInfoPanel";
 import {
@@ -112,6 +112,7 @@ export interface PhotoViewerOverlayProps {
   onClose: () => void;
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
+  onAnimateAsset?: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onUseSeed: (seed: number) => void;
   onDownload: (asset: GalleryAsset) => void;
@@ -135,6 +136,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   onClose,
   onPhotoToolsAsset,
   onEditAsset,
+  onAnimateAsset,
   onReuseParams,
   onUseSeed,
   onDownload,
@@ -635,6 +637,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
   // -----------------------------------------------------------------------
   if (!asset) return null;
 
+  const activeIsVideo = isVideoAsset(asset);
   const dismissOpacity = Math.max(0.32, 1 - dismissY / 340);
   const backdropAlpha = 0.96 * dismissOpacity * hero.backdropFactor;
   const effectiveChromeVisible = chromeVisible && hero.phase === "idle";
@@ -799,16 +802,19 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
                 <ProgressivePhotoImg
                   key={asset.assetId}
                   asset={asset}
+                  interactiveVideo={activeIsVideo}
                   viewportWidth={viewportWidth}
                   viewportHeight={viewportHeight}
-                  alt={promptText ?? "Image preview"}
+                  alt={promptText ?? "Media preview"}
                   imgRef={imageRef}
                   wrapperRef={activeTransformRef}
-                  onDoubleClick={handleDoubleClick}
-                  onMouseDown={mouseGestures.onMouseDown}
+                  onDoubleClick={activeIsVideo ? undefined : handleDoubleClick}
+                  onMouseDown={activeIsVideo ? undefined : mouseGestures.onMouseDown}
                   style={{
-                    cursor: zoom > 1.05 ? "grab" : "zoom-in",
-                    transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
+                    cursor: activeIsVideo ? "default" : zoom > 1.05 ? "grab" : "zoom-in",
+                    transform: activeIsVideo
+                      ? `translate3d(0, ${dismissY}px, 0)`
+                      : `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
                     willChange: "transform",
                     transition: panAnimating
                       ? `transform ${panAnimationDuration}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
@@ -832,16 +838,19 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
               <ProgressivePhotoImg
                 key={asset.assetId}
                 asset={asset}
+                interactiveVideo={activeIsVideo}
                 viewportWidth={viewportWidth}
                 viewportHeight={viewportHeight}
-                alt={promptText ?? "Image preview"}
+                alt={promptText ?? "Media preview"}
                 imgRef={imageRef}
                 wrapperRef={activeTransformRef}
-                onDoubleClick={handleDoubleClick}
-                onMouseDown={mouseGestures.onMouseDown}
+                onDoubleClick={activeIsVideo ? undefined : handleDoubleClick}
+                onMouseDown={activeIsVideo ? undefined : mouseGestures.onMouseDown}
                 style={{
-                  cursor: zoom > 1.05 ? "grab" : "zoom-in",
-                  transform: `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
+                  cursor: activeIsVideo ? "default" : zoom > 1.05 ? "grab" : "zoom-in",
+                  transform: activeIsVideo
+                    ? `translate3d(0, ${dismissY}px, 0)`
+                    : `translate3d(${pan.x}px, ${pan.y + dismissY}px, 0) scale(${zoom})`,
                   willChange: "transform",
                   transition: panAnimating
                     ? `transform ${panAnimationDuration}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
@@ -953,6 +962,7 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           onClose={handleRequestClose}
           onPhotoToolsAsset={onPhotoToolsAsset}
           onEditAsset={onEditAsset}
+          onAnimateAsset={onAnimateAsset}
           onReuseParams={onReuseParams}
           onDownload={onDownload}
           onToggleInfo={() => (infoOpen ? closeInfo() : openInfo())}
@@ -1016,8 +1026,8 @@ const PhotoViewerOverlay: React.FC<PhotoViewerOverlayProps> = ({
           </IconButton>
         )}
 
-        {/* Bottom Prompt Scrim */}
-        {promptText && (!isMobile || !infoOpen) && (
+        {/* Bottom Prompt Scrim (omitted for videos so native controls stay unobstructed) */}
+        {promptText && !activeIsVideo && (!isMobile || !infoOpen) && (
           <Box
             data-viewer-chrome="true"
             onClick={(e) => {

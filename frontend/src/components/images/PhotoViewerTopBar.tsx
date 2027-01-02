@@ -17,9 +17,10 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
+import MovieIcon from "@mui/icons-material/Movie";
 import ReplayIcon from "@mui/icons-material/Replay";
 import RestoreIcon from "@mui/icons-material/Restore";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset } from "../../hooks/useImageApi";
 
 interface PhotoViewerTopBarProps {
   asset: GalleryAsset;
@@ -31,6 +32,7 @@ interface PhotoViewerTopBarProps {
   onClose: () => void;
   onPhotoToolsAsset?: (asset: GalleryAsset) => void;
   onEditAsset: (asset: GalleryAsset) => void;
+  onAnimateAsset?: (asset: GalleryAsset) => void;
   onReuseParams: (asset: GalleryAsset) => void;
   onDownload: (asset: GalleryAsset) => void;
   onToggleInfo: () => void;
@@ -58,6 +60,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
   onClose,
   onPhotoToolsAsset,
   onEditAsset,
+  onAnimateAsset,
   onReuseParams,
   onDownload,
   onToggleInfo,
@@ -67,6 +70,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
 }) => {
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const isDeleted = Boolean(asset.deletedAt);
+  const isVideo = isVideoAsset(asset);
 
   return (
     <Box
@@ -122,7 +126,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
       {/* Desktop inline secondary actions (tucked into ... menu on narrow/mobile screens) */}
       {!isNarrow && !isDeleted && (
         <>
-          {onPhotoToolsAsset && (
+          {!isVideo && onPhotoToolsAsset && (
             <Tooltip title="Magic Eraser & Photo Tools">
               <IconButton
                 onClick={() => onPhotoToolsAsset(asset)}
@@ -133,16 +137,29 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
               </IconButton>
             </Tooltip>
           )}
-          <Tooltip title="Edit / Use as reference">
-            <IconButton
-              onClick={() => onEditAsset(asset)}
-              sx={{ color: "#fff" }}
-              aria-label="Edit image"
-            >
-              <AutoFixHighIcon />
-            </IconButton>
-          </Tooltip>
-          {hasPrompt && (
+          {!isVideo && (
+            <Tooltip title="Edit / Use as reference">
+              <IconButton
+                onClick={() => onEditAsset(asset)}
+                sx={{ color: "#fff" }}
+                aria-label="Edit image"
+              >
+                <AutoFixHighIcon />
+              </IconButton>
+            </Tooltip>
+          )}
+          {!isVideo && onAnimateAsset && (
+            <Tooltip title="Animate into video (Image to Video)">
+              <IconButton
+                onClick={() => onAnimateAsset(asset)}
+                sx={{ color: "#fff" }}
+                aria-label="Animate into video"
+              >
+                <MovieIcon />
+              </IconButton>
+            </Tooltip>
+          )}
+          {(hasPrompt || isVideo) && (
             <Tooltip title="Reuse prompt & settings">
               <IconButton
                 onClick={() => onReuseParams(asset)}
@@ -156,11 +173,11 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
         </>
       )}
 
-      <Tooltip title="Download PNG (D)">
+      <Tooltip title={isVideo ? "Download MP4 (D)" : "Download PNG (D)"}>
         <IconButton
           onClick={() => onDownload(asset)}
           sx={{ color: "#fff" }}
-          aria-label="Download image"
+          aria-label={isVideo ? "Download video" : "Download image"}
         >
           <DownloadIcon />
         </IconButton>
@@ -226,7 +243,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
             onClose={() => setMoreAnchor(null)}
             sx={{ zIndex: 1560 }}
           >
-            {!isDeleted && onPhotoToolsAsset && (
+            {!isDeleted && !isVideo && onPhotoToolsAsset && (
               <MenuItem
                 onClick={() => {
                   setMoreAnchor(null);
@@ -239,7 +256,7 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                 <ListItemText primary="Magic Eraser & Photo Tools" />
               </MenuItem>
             )}
-            {!isDeleted && (
+            {!isDeleted && !isVideo && (
               <MenuItem
                 onClick={() => {
                   setMoreAnchor(null);
@@ -252,7 +269,20 @@ const PhotoViewerTopBar: React.FC<PhotoViewerTopBarProps> = ({
                 <ListItemText primary="Edit / Use as reference" />
               </MenuItem>
             )}
-            {!isDeleted && hasPrompt && (
+            {!isDeleted && !isVideo && onAnimateAsset && (
+              <MenuItem
+                onClick={() => {
+                  setMoreAnchor(null);
+                  onAnimateAsset(asset);
+                }}
+              >
+                <ListItemIcon>
+                  <MovieIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText primary="Animate into video" />
+              </MenuItem>
+            )}
+            {!isDeleted && (hasPrompt || isVideo) && (
               <MenuItem
                 onClick={() => {
                   setMoreAnchor(null);

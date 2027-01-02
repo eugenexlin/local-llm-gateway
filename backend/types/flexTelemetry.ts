@@ -10,7 +10,7 @@ export interface FlexGpuTelemetry {
 
 export interface FlexActiveModel {
   id: string;
-  type?: "chat" | "image" | string;
+  type?: "chat" | "image" | "video" | string;
   architecture: string;
   total_layers: number;
   vram_layers: number;
@@ -93,7 +93,7 @@ export interface FlexImageGenerationProgress {
 export interface FlexRawJob {
   queue_pos: number;
   request_id: string;
-  kind: "chat" | "image" | string;
+  kind: "chat" | "image" | "video" | string;
   model: string;
   state: "queued" | "swapping" | "running" | "cancelling" | string;
   elapsed_sec: number;
@@ -104,7 +104,7 @@ export interface SanitizedOwnFlexJob {
   is_mine: true;
   cancellable: boolean;
   request_id: string;
-  kind: "chat" | "image" | string;
+  kind: "chat" | "image" | "video" | string;
   model: string;
   state: "queued" | "swapping" | "running" | "cancelling" | string;
   elapsed_sec: number;
@@ -189,7 +189,7 @@ export interface FlexPerformance {
 
 export interface FlexRegisteredModel {
   id: string;
-  type?: "chat" | "image" | string;
+  type?: "chat" | "image" | "video" | string;
   path: string;
   architecture: string;
   format: string;

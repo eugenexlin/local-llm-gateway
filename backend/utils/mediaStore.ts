@@ -5,7 +5,7 @@ import * as database from "../database";
 import { embedPngMetadata } from "./pngText";
 import { ensureThumbnail, unlinkThumbnailQuietly } from "./thumbnailer";
 
-export type MediaAssetKind = "upload" | "mask" | "generated" | "edited";
+export type MediaAssetKind = "upload" | "mask" | "generated" | "edited" | "video";
 
 export interface MediaAssetRecord {
   id: string;
@@ -30,6 +30,9 @@ const MIME_TO_EXT: Record<string, string> = {
   "image/jpg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "video/mp4": ".mp4",
+  "video/x-msvideo": ".avi",
+  "video/webm": ".webm",
 };
 
 export function getMediaRootDir(): string {
@@ -130,8 +133,8 @@ export function saveMediaAsset(input: {
   const thumbUrl = `/api/media/${encodeURIComponent(id)}/thumb`;
   const tool = typeof input.metadata?.tool === "string" ? input.metadata.tool : "";
   const isCutout = tool === "cutout" || tool === "smart_cutout";
-  // Pre-generate disk-cached thumbnail asynchronously (never blocks save response)
-  if (input.kind !== "mask") {
+  // Pre-generate disk-cached thumbnail asynchronously for images (never blocks save response)
+  if (input.kind !== "mask" && input.kind !== "video" && !input.mimeType.startsWith("video/")) {
     void ensureThumbnail(absPath, id, input.mimeType, isCutout);
   }
 
@@ -371,25 +374,36 @@ export function bulkDeleteMediaAssetsForUser(
  * Permanently remove all soft-deleted assets belonging to a user and unlink
  * their on-disk files immediately.
  */
-export function emptyTrashForUser(userId: string): number {
+export function emptyTrashForUser(
+  userId: string,
+  kind?: MediaAssetKind,
+): number {
   const db = database.getDb();
   if (!db) return 0;
 
+  const whereSql = kind
+    ? `user_id = ? AND deleted_at IS NOT NULL AND kind = ?`
+    : `user_id = ? AND deleted_at IS NOT NULL`;
+  const params = kind ? [userId, kind] : [userId];
+
   const rows = db
-    .prepare(`SELECT * FROM media_assets WHERE user_id = ? AND deleted_at IS NOT NULL`)
-    .all(userId) as any[];
+    .prepare(`SELECT * FROM media_assets WHERE ${whereSql}`)
+    .all(...params) as any[];
 
   for (const row of rows) {
     try {
-      unlinkQuietly(resolveAssetDiskPath(rowToAsset(row)));
+      const asset = rowToAsset(row);
+      const diskPath = resolveAssetDiskPath(asset);
+      unlinkQuietly(diskPath);
+      unlinkThumbnailQuietly(diskPath, asset.id);
     } catch {
       // ignore path resolution issues
     }
   }
 
   const res = db
-    .prepare(`DELETE FROM media_assets WHERE user_id = ? AND deleted_at IS NOT NULL`)
-    .run(userId);
+    .prepare(`DELETE FROM media_assets WHERE ${whereSql}`)
+    .run(...params);
   return res.changes ?? 0;
 }
 

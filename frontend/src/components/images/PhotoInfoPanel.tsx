@@ -12,7 +12,7 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import CheckIcon from "@mui/icons-material/Check";
 import LockIcon from "@mui/icons-material/Lock";
 import ReplayIcon from "@mui/icons-material/Replay";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset } from "../../hooks/useImageApi";
 import { formatTrashDaysLeft } from "../../utils/justifiedLayout";
 
 interface PhotoInfoPanelProps {
@@ -58,13 +58,35 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
     window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1400);
   };
 
+  const isVideo = isVideoAsset(asset);
+  const videoModeLabel =
+    meta.mode === "i2v"
+      ? "Image to Video"
+      : meta.mode === "transition"
+        ? "Start -> End"
+        : meta.mode === "t2v"
+          ? "Text to Video"
+          : null;
+
   const rows: Array<{ label: string; value: string }> = [
     ...(typeof meta.model === "string" ? [{ label: "Model", value: meta.model }] : []),
+    ...(isVideo && videoModeLabel ? [{ label: "Workflow", value: videoModeLabel }] : []),
     {
       label: "Dimensions",
       value:
         asset.width && asset.height ? `${asset.width} x ${asset.height}` : "Unknown",
     },
+    ...(isVideo && typeof meta.num_frames === "number" && typeof meta.fps === "number"
+      ? [
+          {
+            label: "Length",
+            value: `${meta.num_frames}f @ ${meta.fps}fps (${(meta.num_frames / Math.max(1, meta.fps)).toFixed(1)}s)`,
+          },
+        ]
+      : []),
+    ...(isVideo && typeof meta.has_audio === "boolean"
+      ? [{ label: "Audio", value: meta.has_audio ? "Stereo (48 kHz)" : "Silent" }]
+      : []),
     { label: "File size", value: `${formatBytes(asset.sizeBytes)} (${asset.mimeType})` },
     { label: "Kind", value: asset.kind },
     ...(meta.seed !== undefined && meta.seed !== null
@@ -247,8 +269,12 @@ const PhotoInfoPanel: React.FC<PhotoInfoPanelProps> = ({
               <Typography variant="caption" sx={{ fontFamily: "monospace", color: "text.secondary" }}>
                 {`total ${(timings.total / 1000).toFixed(1)}s`}
                 {timings.text !== undefined ? ` | text ${Math.round(timings.text)}ms` : ""}
+                {timings.text_encode !== undefined ? ` | text ${Math.round(timings.text_encode)}ms` : ""}
                 {timings.dit !== undefined ? ` | dit ${Math.round(timings.dit)}ms` : ""}
+                {timings.dit_denoise !== undefined ? ` | dit ${(timings.dit_denoise / 1000).toFixed(1)}s` : ""}
                 {timings.vae !== undefined ? ` | vae ${Math.round(timings.vae)}ms` : ""}
+                {timings.video_decode !== undefined ? ` | vae ${(timings.video_decode / 1000).toFixed(1)}s` : ""}
+                {timings.audio_decode !== undefined ? ` | audio ${(timings.audio_decode / 1000).toFixed(1)}s` : ""}
               </Typography>
             </Box>
           </>

@@ -25,6 +25,7 @@ import FileUploadIcon from "@mui/icons-material/FileUpload";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
 import SearchIcon from "@mui/icons-material/Search";
+import type { GalleryMediaFilter } from "../../hooks/useImageApi";
 import { sharedFrostGlassStyle, sharedGlassStyle } from "../../utils/styles";
 
 interface GalleryHeaderBarProps {
@@ -34,6 +35,9 @@ interface GalleryHeaderBarProps {
   hasAssets: boolean;
   uploading: boolean;
   pickerMode: boolean;
+  pickerPrompt?: string;
+  mediaFilter: GalleryMediaFilter;
+  onMediaFilterChange: (next: GalleryMediaFilter) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onTabChange: (trash: boolean) => void;
@@ -52,6 +56,9 @@ const GalleryHeaderBar: React.FC<GalleryHeaderBarProps> = ({
   hasAssets,
   uploading,
   pickerMode,
+  pickerPrompt,
+  mediaFilter,
+  onMediaFilterChange,
   searchQuery,
   onSearchChange,
   onTabChange,
@@ -101,7 +108,7 @@ const GalleryHeaderBar: React.FC<GalleryHeaderBarProps> = ({
             <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
               <AutoFixHighIcon fontSize="small" />
               <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                Tap an image to add as reference
+                {pickerPrompt || "Tap a photo to add as reference"}
               </Typography>
             </Box>
             <Button
@@ -221,8 +228,58 @@ const GalleryHeaderBar: React.FC<GalleryHeaderBarProps> = ({
         ) : (
           <>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
-              Images
+              Gallery
             </Typography>
+
+            {/* Compact All | Photos | Videos segmented filter */}
+            <Box
+              role="group"
+              aria-label="Filter media type"
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                p: "2px",
+                ml: isMobile ? 0.5 : 1.5,
+                borderRadius: "9999px",
+                border: "1px solid",
+                borderColor: "divider",
+                bgcolor: "action.hover",
+              }}
+            >
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "image", label: "Photos" },
+                  { id: "video", label: "Videos" },
+                ] as const
+              ).map((opt) => {
+                const active = mediaFilter === opt.id;
+                return (
+                  <Box
+                    key={opt.id}
+                    component="button"
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onMediaFilterChange(opt.id)}
+                    sx={{
+                      px: isMobile ? 1 : 1.35,
+                      height: 26,
+                      borderRadius: "9999px",
+                      border: "none",
+                      bgcolor: active ? "primary.main" : "transparent",
+                      color: active ? "primary.contrastText" : "text.secondary",
+                      cursor: "pointer",
+                      fontSize: isMobile ? "0.72rem" : "0.76rem",
+                      fontWeight: 600,
+                      fontFamily: "inherit",
+                      transition: "all 140ms ease",
+                    }}
+                  >
+                    {opt.label}
+                  </Box>
+                );
+              })}
+            </Box>
 
             <Box sx={{ flex: 1 }} />
 
@@ -294,7 +351,7 @@ const GalleryHeaderBar: React.FC<GalleryHeaderBarProps> = ({
                 <ListItemIcon>
                   <AutoAwesomeIcon fontSize="small" color="primary" />
                 </ListItemIcon>
-                <ListItemText primary="Generate image" secondary="Create from prompt" />
+                <ListItemText primary="Generate" secondary="Create an image or video" />
               </MenuItem>
               <MenuItem
                 onClick={() => {
@@ -333,7 +390,7 @@ const GalleryHeaderBar: React.FC<GalleryHeaderBarProps> = ({
                 </ListItemIcon>
                 <ListItemText
                   primary="Trash"
-                  secondary="Deleted images (7-day auto-purge)"
+                  secondary="Deleted items (7-day auto-purge)"
                 />
               </MenuItem>
               <MenuItem

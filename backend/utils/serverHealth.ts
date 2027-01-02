@@ -5,13 +5,17 @@ export interface ImageModelCapabilities {
   text_to_image?: boolean;
   image_edit?: boolean;
   inpaint?: boolean;
+  text_to_video?: boolean;
+  image_to_video?: boolean;
+  keyframe_transition?: boolean;
+  audio_generation?: boolean;
 }
 
 export interface ModelInfo {
   id: string;
   configuredName: string;
   contextLength: number | null;
-  type?: 'chat' | 'image' | string;
+  type?: 'chat' | 'image' | 'video' | string;
   supportsVision?: boolean;
   capabilities?: ImageModelCapabilities;
   loras?: string[];
@@ -236,6 +240,10 @@ function extractImageCapabilities(match: any): ImageModelCapabilities | undefine
   if (typeof caps.text_to_image === "boolean") out.text_to_image = caps.text_to_image;
   if (typeof caps.image_edit === "boolean") out.image_edit = caps.image_edit;
   if (typeof caps.inpaint === "boolean") out.inpaint = caps.inpaint;
+  if (typeof caps.text_to_video === "boolean") out.text_to_video = caps.text_to_video;
+  if (typeof caps.image_to_video === "boolean") out.image_to_video = caps.image_to_video;
+  if (typeof caps.keyframe_transition === "boolean") out.keyframe_transition = caps.keyframe_transition;
+  if (typeof caps.audio_generation === "boolean") out.audio_generation = caps.audio_generation;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

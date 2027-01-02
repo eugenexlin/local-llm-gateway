@@ -118,13 +118,17 @@ export interface ImageModelCapabilities {
   text_to_image?: boolean;
   image_edit?: boolean;
   inpaint?: boolean;
+  text_to_video?: boolean;
+  image_to_video?: boolean;
+  keyframe_transition?: boolean;
+  audio_generation?: boolean;
 }
 
 export interface ModelConfig {
   name: string;
   displayName?: string;
   url: string;
-  type?: 'chat' | 'image' | string;
+  type?: 'chat' | 'image' | 'video' | string;
   capabilities?: ImageModelCapabilities;
   loras?: string[];
   contextLength?: number | null;
@@ -144,7 +148,7 @@ export interface ModelHealthInfo {
   url: string;
   healthy: boolean;
   error?: string;
-  type?: 'chat' | 'image' | string;
+  type?: 'chat' | 'image' | 'video' | string;
   capabilities?: ImageModelCapabilities;
   loras?: string[];
   contextLength?: number | null;

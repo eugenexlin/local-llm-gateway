@@ -21,7 +21,7 @@ import MemoryIcon from "@mui/icons-material/Memory";
 import ScienceIcon from "@mui/icons-material/Science";
 import PolylineIcon from "@mui/icons-material/Polyline";
 import ChatIcon from "@mui/icons-material/Chat";
-import ImageIcon from "@mui/icons-material/Image";
+import CollectionsIcon from "@mui/icons-material/Collections";
 import MenuIcon from "@mui/icons-material/Menu";
 import LogoutIcon from "@mui/icons-material/Logout";
 import SettingsIcon from "@mui/icons-material/Settings";
@@ -140,7 +140,7 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
 
   const menuItems = [
     { text: "Chat", icon: <ChatIcon />, path: "/chat" },
-    { text: "Images", icon: <ImageIcon />, path: "/images" },
+    { text: "Gallery", icon: <CollectionsIcon />, path: "/gallery" },
   ];
 
   const advancedGroups = [
@@ -223,41 +223,44 @@ const DrawerNavigation: React.FC<DrawerNavigationProps> = ({
           minHeight: 0,
         }}
       >
-        {menuItems.map((item, i) => (
-          <Box
-            key={i + " " + item.text}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleNavigate(item.path);
-            }}
-            sx={{
-              ...sidebarItemBase,
-              backgroundColor:
-                location.pathname === item.path ? ui.activeBg : "transparent",
-              "&:hover": { backgroundColor: ui.hoverBg },
-            }}
-          >
+        {menuItems.map((item, i) => {
+          const isActive =
+            location.pathname === item.path ||
+            location.pathname.startsWith(`${item.path}/`);
+          return (
             <Box
+              key={i + " " + item.text}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNavigate(item.path);
+              }}
               sx={{
-                ...sidebarIconContainer,
-                color:
-                  location.pathname === item.path ? ui.activeColor : "inherit",
+                ...sidebarItemBase,
+                backgroundColor: isActive ? ui.activeBg : "transparent",
+                "&:hover": { backgroundColor: ui.hoverBg },
               }}
             >
-              {item.icon}
-            </Box>
-            {showLabels && (
-              <Typography
+              <Box
                 sx={{
-                  whiteSpace: "nowrap",
-                  fontSize: "0.875rem",
+                  ...sidebarIconContainer,
+                  color: isActive ? ui.activeColor : "inherit",
                 }}
               >
-                {item.text}
-              </Typography>
-            )}
-          </Box>
-        ))}
+                {item.icon}
+              </Box>
+              {showLabels && (
+                <Typography
+                  sx={{
+                    whiteSpace: "nowrap",
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  {item.text}
+                </Typography>
+              )}
+            </Box>
+          );
+        })}
         <Divider />
         {/* Conversation list - only show when drawer is expanded */}
         {showLabels && (

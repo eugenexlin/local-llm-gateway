@@ -14,11 +14,19 @@ import {
 } from "@mui/material";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useServerContext } from "../context/ServerContext";
-import { useImageApi, type GalleryAsset, type ImageJobSnapshot } from "../hooks/useImageApi";
+import {
+  isVideoAsset,
+  useImageApi,
+  type GalleryAsset,
+  type GalleryMediaFilter,
+  type ImageJobSnapshot,
+} from "../hooks/useImageApi";
 import { useFlexJobStatus } from "../hooks/useFlexJobStatus";
 import { useGalleryFeed, type GallerySnackbar } from "../hooks/useGalleryFeed";
 import { useServerImageJobs } from "../hooks/useServerImageJobs";
+import { useServerVideoJobs } from "../hooks/useServerVideoJobs";
 import { useStudioDraft } from "../hooks/useStudioDraft";
+import type { VideoJobSnapshot } from "../hooks/useVideoApi";
 import { resolveSteps } from "../utils/imageModelPresets";
 import {
   getModelCapabilityValidationError,
@@ -29,7 +37,8 @@ import GalleryView from "../components/images/GalleryView";
 import PhotoViewerOverlay from "../components/images/PhotoViewerOverlay";
 import type { HeroRect } from "../components/images/useHeroTransition";
 import CreateFab from "../components/images/CreateFab";
-import CreateStudioSheet from "../components/images/CreateStudioSheet";
+import CreateStudioSheet, { type GenerateSheetTab } from "../components/images/CreateStudioSheet";
+import { DEFAULT_VIDEO_DRAFT, type VideoDraftState } from "../components/images/VideoTabContent";
 import type { RefImageItem } from "../components/images/studioTools";
 import MaskEditorScreen from "../components/images/MaskEditorScreen";
 import StudioGuideDialog from "../components/images/StudioGuideDialog";
@@ -43,9 +52,11 @@ const ImageStudio: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ assetId?: string }>();
-  const isTrashRoute = location.pathname.startsWith("/images/trash");
-  const galleryBasePath = isTrashRoute ? "/images/trash" : "/images";
-  const viewerBasePath = isTrashRoute ? "/images/trash/view" : "/images/view";
+  const isTrashRoute =
+    location.pathname.startsWith("/gallery/trash") ||
+    location.pathname.startsWith("/images/trash");
+  const galleryBasePath = isTrashRoute ? "/gallery/trash" : "/gallery";
+  const viewerBasePath = isTrashRoute ? "/gallery/trash/view" : "/gallery/view";
   const openedFromGallery = Boolean(
     (location.state as { fromGallery?: boolean } | null)?.fromGallery,
   );
@@ -55,17 +66,41 @@ const ImageStudio: React.FC = () => {
     () => serverConfig.flatMap((s) => s.models).filter((m) => m.type === "image"),
     [serverConfig],
   );
+  const videoModels = useMemo(
+    () =>
+      serverConfig
+        .flatMap((s) => s.models)
+        .filter((m) => (m.type || "").toLowerCase() === "video")
+        .sort((a, b) => {
+          const aDev = a.name.toLowerCase().includes("dev") ? 1 : 0;
+          const bDev = b.name.toLowerCase().includes("dev") ? 1 : 0;
+          return aDev - bDev;
+        }),
+    [serverConfig],
+  );
   const loras = useMemo(() => imageModels.flatMap((m) => m.loras || []), [imageModels]);
 
   const api = useImageApi();
   const draft = useStudioDraft(imageModels);
 
   const [snackbar, setSnackbar] = useState<GallerySnackbar | null>(null);
+  const [mediaFilter, setMediaFilter] = useState<GalleryMediaFilter>("all");
+  const [sheetTab, setSheetTab] = useState<GenerateSheetTab>("image");
+  const [videoForm, setVideoForm] = useState<VideoDraftState>(DEFAULT_VIDEO_DRAFT);
 
+  // Auto-select default video model (distilled LTX-2.5 preferred) when video models load
+  useEffect(() => {
+    if (videoModels.length === 0) return;
+    setVideoForm((prev) => {
+      if (prev.model && videoModels.some((m) => m.name === prev.model)) return prev;
+      return { ...prev, model: videoModels[0].name };
+    });
+  }, [videoModels]);
 
   const [selectionActive, setSelectionActive] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [pickerMode, setPickerMode] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<"image-ref" | "video-start" | "video-end" | null>(null);
+  const pickerMode = pickerTarget !== null;
   const [guideOpen, setGuideOpen] = useState(false);
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
   const [maskSourceUrl, setMaskSourceUrl] = useState<string | null>(null);
@@ -75,7 +110,7 @@ const ImageStudio: React.FC = () => {
 
   const handleTrashRouteChange = useCallback(
     (isTrash: boolean) => {
-      const target = isTrash ? "/images/trash" : "/images";
+      const target = isTrash ? "/gallery/trash" : "/gallery";
       if (location.pathname !== target) {
         navigate(target);
       }
@@ -85,6 +120,7 @@ const ImageStudio: React.FC = () => {
 
   const feed = useGalleryFeed({
     trashTab: isTrashRoute,
+    mediaFilter,
     onTrashTabChange: handleTrashRouteChange,
     listImages: api.list,
     uploadImages: api.upload,
@@ -155,7 +191,7 @@ const ImageStudio: React.FC = () => {
           onAction: openViewer
             ? () => {
                 setDrawerOpen(false);
-                navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
+                navigate(`/gallery/view/${targetId}`, { state: { fromGallery: true } });
               }
             : undefined,
         });
@@ -168,15 +204,42 @@ const ImageStudio: React.FC = () => {
           actionLabel: "View",
           onAction: () => {
             setDrawerOpen(false);
-            navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
+            navigate(`/gallery/view/${targetId}`, { state: { fromGallery: true } });
           },
         });
       } else if (openViewer) {
         setDrawerOpen(false);
-        navigate(`/images/view/${targetId}`, { state: { fromGallery: true } });
+        navigate(`/gallery/view/${targetId}`, { state: { fromGallery: true } });
       }
     },
     [feed, navigate],
+  );
+
+  const handleVideoJobCompleted = useCallback(
+    async (job: VideoJobSnapshot) => {
+      const targetId = job.asset?.assetId;
+      if (feed.trashTabRef.current) feed.setTrashTab(false);
+      if (mediaFilter === "image") setMediaFilter("all");
+      const fresh = await feed.fetchGallery(0, false, false, true);
+      const targetIdx = targetId ? fresh.findIndex((a) => a.assetId === targetId) : -1;
+
+      if (feed.viewerIndexRef.current !== null && targetId && targetIdx >= 0) {
+        setSnackbar({
+          message: "Video ready",
+          actionLabel: "Watch",
+          onAction: () => {
+            setDrawerOpen(false);
+            navigate(`/gallery/view/${targetId}`, { state: { fromGallery: true } });
+          },
+        });
+      } else if (targetId && targetIdx >= 0) {
+        setDrawerOpen(false);
+        navigate(`/gallery/view/${targetId}`, { state: { fromGallery: true } });
+      } else {
+        setSnackbar({ message: "Video ready" });
+      }
+    },
+    [feed, mediaFilter, navigate],
   );
 
   const serverJobs = useServerImageJobs({
@@ -188,18 +251,36 @@ const ImageStudio: React.FC = () => {
     onJobFailed: (msg) => setSnackbar({ message: msg }),
   });
 
+  const videoJobs = useServerVideoJobs({
+    onJobCompleted: (job) => void handleVideoJobCompleted(job),
+    onJobFailed: (msg) => setSnackbar({ message: msg }),
+  });
+
+  const anyGenerating = serverJobs.generating || videoJobs.generating;
+  const activeFlexModel = videoJobs.generating
+    ? videoJobs.activeJob?.model || videoForm.model
+    : serverJobs.generating
+      ? serverJobs.activeJob?.model || draft.model
+      : sheetTab === "video"
+        ? videoForm.model
+        : draft.model;
+  const activeFlexRequestId = videoJobs.generating
+    ? videoJobs.activeJob?.activeGatewayRequestId ?? null
+    : serverJobs.activeJob?.activeGatewayRequestId ?? null;
+
   const flex = useFlexJobStatus({
-    modelName: serverJobs.activeJob?.model || draft.model,
-    requestId: serverJobs.activeJob?.activeGatewayRequestId ?? null,
-    active: serverJobs.generating,
+    modelName: activeFlexModel || undefined,
+    requestId: activeFlexRequestId,
+    active: anyGenerating,
   });
 
   const handlePullRefresh = useCallback(async () => {
     await Promise.all([
       feed.fetchGallery(0, false, feed.trashTab, true),
       serverJobs.syncJobsNow(),
+      videoJobs.syncJobsNow(),
     ]);
-  }, [feed, serverJobs]);
+  }, [feed, serverJobs, videoJobs]);
 
   const openMaskEditorFor = useCallback((url: string) => {
     setDrawerOpen(false);
@@ -336,6 +417,139 @@ const ImageStudio: React.FC = () => {
     setSnackbar({ message: "Generation cancelled" });
   };
 
+  const handleGenerateVideo = async () => {
+    if (!videoForm.model) return;
+    try {
+      const stepsNum = videoForm.steps.trim() ? Number(videoForm.steps) : undefined;
+      const guidanceNum = videoForm.guidanceScale.trim()
+        ? Number(videoForm.guidanceScale)
+        : undefined;
+      const seedNum =
+        !videoForm.randomize && videoForm.seed.trim() ? Number(videoForm.seed) : undefined;
+
+      await videoJobs.startJob({
+        model: videoForm.model,
+        prompt: videoForm.prompt.trim(),
+        negative_prompt: videoForm.negativePrompt.trim() || undefined,
+        width: videoForm.width,
+        height: videoForm.height,
+        num_frames: videoForm.numFrames,
+        fps: videoForm.fps,
+        steps: stepsNum && Number.isFinite(stepsNum) ? stepsNum : undefined,
+        guidance_scale:
+          guidanceNum && Number.isFinite(guidanceNum) ? guidanceNum : undefined,
+        seed: seedNum !== undefined && Number.isFinite(seedNum) ? seedNum : undefined,
+        randomize: videoForm.randomize,
+        audio: videoForm.enableAudio,
+        start_image:
+          videoForm.mode !== "t2v" && videoForm.startKeyframe
+            ? {
+                assetId: videoForm.startKeyframe.assetId,
+                dataUrl: videoForm.startKeyframe.dataUrl,
+              }
+            : undefined,
+        end_image:
+          videoForm.mode === "transition" && videoForm.endKeyframe
+            ? {
+                assetId: videoForm.endKeyframe.assetId,
+                dataUrl: videoForm.endKeyframe.dataUrl,
+              }
+            : undefined,
+        start_strength: videoForm.mode !== "t2v" ? videoForm.startStrength : undefined,
+        end_strength: videoForm.mode === "transition" ? videoForm.endStrength : undefined,
+      });
+      if (feed.trashTab) feed.setTrashTab(false);
+      if (mediaFilter === "image") setMediaFilter("all");
+      if (isMobile) setDrawerOpen(false);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleCancelVideoJob = async () => {
+    await flex.cancelJob();
+    await videoJobs.cancelActiveJob();
+    setSnackbar({ message: "Video generation cancelled" });
+  };
+
+  const assetToKeyframe = (a: GalleryAsset) => {
+    const prompt = typeof a.metadata?.prompt === "string" ? a.metadata.prompt.trim() : "";
+    return {
+      assetId: a.assetId,
+      previewUrl: a.thumbUrl || a.url,
+      label: prompt ? prompt.slice(0, 42) : `Photo ${a.assetId.slice(0, 8)}`,
+    };
+  };
+
+  const openAnimateForPhoto = useCallback((photo: GalleryAsset) => {
+    setVideoForm((prev) => ({
+      ...prev,
+      mode: "i2v",
+      startKeyframe: assetToKeyframe(photo),
+    }));
+    setSheetTab("video");
+    setDrawerOpen(true);
+  }, []);
+
+  const openTransitionForPhotos = useCallback(
+    (startPhoto: GalleryAsset, endPhoto: GalleryAsset) => {
+      setVideoForm((prev) => ({
+        ...prev,
+        mode: "transition",
+        startKeyframe: assetToKeyframe(startPhoto),
+        endKeyframe: assetToKeyframe(endPhoto),
+      }));
+      setSheetTab("video");
+      setDrawerOpen(true);
+    },
+    [],
+  );
+
+  const applyVideoAssetMetadata = useCallback(
+    (asset: GalleryAsset) => {
+      const m = asset.metadata || {};
+      const mode = m.mode === "i2v" || m.mode === "transition" ? m.mode : "t2v";
+      setVideoForm((prev) => ({
+        ...prev,
+        mode,
+        model:
+          typeof m.model === "string" && videoModels.some((vm) => vm.name === m.model)
+            ? m.model
+            : prev.model,
+        prompt: typeof m.prompt === "string" ? m.prompt : prev.prompt,
+        negativePrompt:
+          typeof m.negative_prompt === "string" ? m.negative_prompt : "",
+        width: asset.width ?? prev.width,
+        height: asset.height ?? prev.height,
+        numFrames: typeof m.num_frames === "number" ? m.num_frames : prev.numFrames,
+        fps: typeof m.fps === "number" ? m.fps : prev.fps,
+        enableAudio: typeof m.has_audio === "boolean" ? m.has_audio : prev.enableAudio,
+        steps: typeof m.steps === "number" ? String(m.steps) : "",
+        guidanceScale:
+          typeof m.guidance_scale === "number" ? String(m.guidance_scale) : "",
+        seed: typeof m.seed === "number" ? String(m.seed) : "",
+        randomize: typeof m.seed !== "number",
+        startKeyframe:
+          typeof m.startAssetId === "string"
+            ? {
+                assetId: m.startAssetId,
+                previewUrl: `/api/media/${m.startAssetId}?thumb=1`,
+                label: `Photo ${m.startAssetId.slice(0, 8)}`,
+              }
+            : prev.startKeyframe,
+        endKeyframe:
+          typeof m.endAssetId === "string"
+            ? {
+                assetId: m.endAssetId,
+                previewUrl: `/api/media/${m.endAssetId}?thumb=1`,
+                label: `Photo ${m.endAssetId.slice(0, 8)}`,
+              }
+            : prev.endKeyframe,
+      }));
+    },
+    [videoModels],
+  );
+
   const assetToRef = (a: GalleryAsset): RefImageItem => {
     const toolName = typeof a.metadata?.tool === "string" ? a.metadata.tool : "";
     return {
@@ -428,34 +642,68 @@ const ImageStudio: React.FC = () => {
   }, [navigate, params.assetId, openedFromGallery, galleryBasePath, feed]);
 
   const activeJob = serverJobs.activeJob;
+  const activeVideoJob = videoJobs.activeJob;
   const batchPrefix =
     activeJob && activeJob.count > 1
       ? `${Math.min(activeJob.count, activeJob.completedCount + 1)}/${activeJob.count}`
       : null;
 
-  const progressLabel = serverJobs.generating
+  const videoPct =
+    typeof flex.status?.imageGeneration?.progress_percent === "number"
+      ? `${Math.round(flex.status.imageGeneration.progress_percent)}%`
+      : null;
+
+  const progressLabel = videoJobs.generating
     ? [
-        batchPrefix,
+        "Video",
+        videoPct,
         flex.denoiseEtaSec && flex.denoiseEtaSec > 0
           ? `~${Math.ceil(flex.denoiseEtaSec)}s`
           : null,
       ]
         .filter(Boolean)
-        .join(" · ") || "Generating..."
-    : null;
+        .join(" · ") || "Generating video..."
+    : serverJobs.generating
+      ? [
+          batchPrefix,
+          flex.denoiseEtaSec && flex.denoiseEtaSec > 0
+            ? `~${Math.ceil(flex.denoiseEtaSec)}s`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Generating..."
+      : null;
 
-  const shimmer: ShimmerPlaceholder | null = serverJobs.generating
+  const shimmer: ShimmerPlaceholder | null = videoJobs.generating
     ? {
-        width: activeJob?.width ?? draft.width,
-        height: activeJob?.height ?? draft.height,
-        label: progressLabel ?? "Generating...",
+        width: activeVideoJob?.width ?? videoForm.width,
+        height: activeVideoJob?.height ?? videoForm.height,
+        label: progressLabel ?? "Generating video...",
       }
-    : null;
+    : serverJobs.generating
+      ? {
+          width: activeJob?.width ?? draft.width,
+          height: activeJob?.height ?? draft.height,
+          label: progressLabel ?? "Generating...",
+        }
+      : null;
 
-  const pickedAssetIds = useMemo(
-    () => new Set(draft.refImages.map((r) => r.assetId).filter((id): id is string => Boolean(id))),
-    [draft.refImages],
-  );
+  const pickedAssetIds = useMemo(() => {
+    if (pickerTarget === "video-start") {
+      return new Set(videoForm.startKeyframe?.assetId ? [videoForm.startKeyframe.assetId] : []);
+    }
+    if (pickerTarget === "video-end") {
+      return new Set(videoForm.endKeyframe?.assetId ? [videoForm.endKeyframe.assetId] : []);
+    }
+    return new Set(draft.refImages.map((r) => r.assetId).filter((id): id is string => Boolean(id)));
+  }, [draft.refImages, pickerTarget, videoForm.endKeyframe, videoForm.startKeyframe]);
+
+  const pickerPrompt =
+    pickerTarget === "video-start"
+      ? "Tap a photo for Start Frame"
+      : pickerTarget === "video-end"
+        ? "Tap a photo for End Frame"
+        : "Tap a photo to add as reference";
 
   /** Navigate to a viewer index by asset ID (replace mode for swipe, preserving tab & history state). */
   const navigateToIndex = useCallback(
@@ -544,41 +792,67 @@ const ImageStudio: React.FC = () => {
         hasMore={feed.hasMore}
         error={feed.error}
         trashTab={feed.trashTab}
+        mediaFilter={mediaFilter}
+        onMediaFilterChange={setMediaFilter}
+        hasVideoModels={videoModels.length > 0}
         pickerMode={pickerMode}
+        pickerPrompt={pickerPrompt}
         pickedAssetIds={pickedAssetIds}
         shimmer={shimmer}
         uploading={feed.uploading}
         pinnedAssetId={activeViewerAsset?.assetId ?? null}
         hiddenHeroAssetId={hiddenHeroAssetId}
         onTabChange={(isTrash) => {
-          setPickerMode(false);
+          setPickerTarget(null);
           feed.setTrashTab(isTrash);
         }}
         onRefresh={handlePullRefresh}
         onLoadMore={feed.loadMore}
-        onShimmerClick={() => setDrawerOpen(true)}
+        onShimmerClick={() => {
+          if (videoJobs.generating) setSheetTab("video");
+          else if (serverJobs.generating) setSheetTab("image");
+          setDrawerOpen(true);
+        }}
         onOpenViewer={openViewer}
         onPickAsset={(asset) => {
+          if (pickerTarget === "video-start") {
+            setVideoForm((prev) => ({ ...prev, startKeyframe: assetToKeyframe(asset) }));
+            setSheetTab("video");
+            setPickerTarget(null);
+            setDrawerOpen(true);
+            return;
+          }
+          if (pickerTarget === "video-end") {
+            setVideoForm((prev) => ({ ...prev, endKeyframe: assetToKeyframe(asset) }));
+            setSheetTab("video");
+            setPickerTarget(null);
+            setDrawerOpen(true);
+            return;
+          }
           draft.setRefImages((prev) =>
             prev.some((r) => r.assetId === asset.assetId) || prev.length >= 4
               ? prev
               : [...prev, assetToRef(asset)],
           );
-          setPickerMode(false);
+          setSheetTab("image");
+          setPickerTarget(null);
           setDrawerOpen(true);
           notifyIfModelCannotEdit(Boolean(draft.paintedMaskDataUrl));
         }}
         onCancelPicker={() => {
-          setPickerMode(false);
+          setPickerTarget(null);
           setDrawerOpen(true);
         }}
         onSelectionModeChange={setSelectionActive}
         onUseSelectedAsRef={(selectedAssets) => {
           draft.setRefImages(selectedAssets.slice(0, 4).map(assetToRef));
           draft.setPaintedMaskDataUrl(null);
+          setSheetTab("image");
           setDrawerOpen(true);
           notifyIfModelCannotEdit(false);
         }}
+        onAnimateSelected={videoModels.length > 0 ? openAnimateForPhoto : undefined}
+        onTransitionSelected={videoModels.length > 0 ? openTransitionForPhotos : undefined}
         onDownloadAssets={(list) =>
           list.forEach((a, idx) => window.setTimeout(() => triggerAssetDownload(a), idx * 140))
         }
@@ -596,7 +870,7 @@ const ImageStudio: React.FC = () => {
         onStartEditFlow={() => {
           feed.setTrashTab(false);
           setDrawerOpen(false);
-          setPickerMode(true);
+          setPickerTarget("image-ref");
         }}
         onUploadFiles={(files) => void feed.uploadToGallery(files)}
         onOpenGuide={() => setGuideOpen(true)}
@@ -611,15 +885,33 @@ const ImageStudio: React.FC = () => {
           !isViewing
         }
         isMobile={isPhone}
-        generating={serverJobs.generating}
+        generating={anyGenerating}
         progressLabel={progressLabel}
-        onClick={() => setDrawerOpen(true)}
+        onClick={() => {
+          if (videoJobs.generating) setSheetTab("video");
+          else if (serverJobs.generating) setSheetTab("image");
+          setDrawerOpen(true);
+        }}
       />
 
       <CreateStudioSheet
         open={drawerOpen}
         isMobile={isMobile}
         onClose={() => setDrawerOpen(false)}
+        activeTab={sheetTab}
+        onTabChange={setSheetTab}
+        videoModels={videoModels}
+        videoForm={videoForm}
+        onVideoFormChange={(patch) => setVideoForm((prev) => ({ ...prev, ...patch }))}
+        videoGenerating={videoJobs.generating}
+        videoError={videoJobs.jobError}
+        onPickVideoKeyframeFromGallery={(target) => {
+          feed.setTrashTab(false);
+          setDrawerOpen(false);
+          setPickerTarget(target === "end" ? "video-end" : "video-start");
+        }}
+        onGenerateVideo={() => void handleGenerateVideo()}
+        onCancelVideo={() => void handleCancelVideoJob()}
         imageModels={imageModels}
         loras={loras}
         model={draft.model}
@@ -670,7 +962,7 @@ const ImageStudio: React.FC = () => {
         onPickFromGallery={() => {
           feed.setTrashTab(false);
           setDrawerOpen(false);
-          setPickerMode(true);
+          setPickerTarget("image-ref");
         }}
         paintedMaskDataUrl={draft.paintedMaskDataUrl}
         maskDilate={draft.maskDilate}
@@ -704,22 +996,44 @@ const ImageStudio: React.FC = () => {
           onChangeIndex={navigateToIndex}
           onClose={closeViewer}
           onPhotoToolsAsset={(asset) => {
-            navigate(`/images/edit/${asset.assetId}`, { state: { asset } });
+            navigate(`/gallery/edit/${asset.assetId}`, { state: { asset } });
           }}
           onEditAsset={(asset) => {
             closeViewer();
             draft.setRefImages([assetToRef(asset)]);
             draft.setPaintedMaskDataUrl(null);
+            setSheetTab("image");
             setDrawerOpen(true);
             notifyIfModelCannotEdit(false);
           }}
+          onAnimateAsset={
+            videoModels.length > 0
+              ? (asset) => {
+                  closeViewer();
+                  openAnimateForPhoto(asset);
+                }
+              : undefined
+          }
           onReuseParams={(asset) => {
-            draft.applyAssetMetadata(asset);
+            if (isVideoAsset(asset)) {
+              applyVideoAssetMetadata(asset);
+              setSheetTab("video");
+            } else {
+              draft.applyAssetMetadata(asset);
+              setSheetTab("image");
+            }
             closeViewer();
             setDrawerOpen(true);
           }}
           onUseSeed={(seedVal) => {
-            draft.lockExactSeed(seedVal);
+            if (activeViewerAsset && isVideoAsset(activeViewerAsset)) {
+              setVideoForm((prev) => ({ ...prev, seed: String(seedVal), randomize: false }));
+              draft.setAdvanced(true);
+              setSheetTab("video");
+            } else {
+              draft.lockExactSeed(seedVal);
+              setSheetTab("image");
+            }
             closeViewer();
             setDrawerOpen(true);
           }}

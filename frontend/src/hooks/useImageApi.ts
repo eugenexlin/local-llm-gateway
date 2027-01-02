@@ -230,11 +230,13 @@ export interface ImageGenerationResponse {
   gatewayRequestId?: string;
 }
 
+export type GalleryMediaFilter = "all" | "image" | "video";
+
 export interface GalleryAsset {
   assetId: string;
   url: string;
   thumbUrl?: string;
-  kind: "upload" | "mask" | "generated" | "edited";
+  kind: "upload" | "mask" | "generated" | "edited" | "video";
   mimeType: string;
   width: number | null;
   height: number | null;
@@ -243,6 +245,13 @@ export interface GalleryAsset {
   deletedAt?: number | null;
   conversationId: string | null;
   metadata: Record<string, unknown>;
+}
+
+export function isVideoAsset(
+  asset: Pick<GalleryAsset, "kind" | "mimeType"> | null | undefined,
+): boolean {
+  if (!asset) return false;
+  return asset.kind === "video" || (asset.mimeType || "").startsWith("video/");
 }
 
 export interface GalleryResponse {
@@ -316,6 +325,7 @@ export function useImageApi() {
   const list = useCallback(
     async (opts?: {
       kind?: string;
+      media?: GalleryMediaFilter;
       conversationId?: string;
       includeDeleted?: boolean;
       onlyDeleted?: boolean;
@@ -324,6 +334,9 @@ export function useImageApi() {
     }): Promise<GalleryResponse> => {
       const parts: string[] = [];
       if (opts?.kind) parts.push(`kind=${encodeURIComponent(opts.kind)}`);
+      if (opts?.media && opts.media !== "all") {
+        parts.push(`media=${encodeURIComponent(opts.media)}`);
+      }
       if (opts?.conversationId) parts.push(`conversationId=${encodeURIComponent(opts.conversationId)}`);
       if (opts?.includeDeleted) parts.push(`includeDeleted=true`);
       if (opts?.onlyDeleted) parts.push(`onlyDeleted=true`);

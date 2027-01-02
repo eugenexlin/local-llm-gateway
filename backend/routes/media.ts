@@ -55,6 +55,7 @@ router.get("/", requireAuth, (req: SessionRequest, res: Response) => {
       "mask",
       "generated",
       "edited",
+      "video",
     ];
     const kind =
       rawKind && validKinds.includes(rawKind as MediaAssetKind)
@@ -194,9 +195,35 @@ router.get("/:assetId", requireAuth, (req: SessionRequest, res: Response) => {
       return res.status(404).json({ error: "Media asset not found" });
     }
 
+    const stat = fs.statSync(found.diskPath);
+    const totalSize = stat.size;
+    const rangeHeader = req.headers.range;
+
     res.setHeader("Content-Type", found.asset.mimeType);
+    res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
     res.setHeader("X-Content-Type-Options", "nosniff");
+
+    if (rangeHeader && typeof rangeHeader === "string") {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match) {
+        res.setHeader("Content-Range", `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+      const start = match[1] ? parseInt(match[1], 10) : Math.max(0, totalSize - (match[2] ? parseInt(match[2], 10) : 0));
+      const end = match[2] && match[1] ? Math.min(totalSize - 1, parseInt(match[2], 10)) : totalSize - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
+        res.setHeader("Content-Range", `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader("Content-Length", String(chunkSize));
+      return fs.createReadStream(found.diskPath, { start, end }).pipe(res);
+    }
+
+    res.setHeader("Content-Length", String(totalSize));
     return fs.createReadStream(found.diskPath).pipe(res);
   } catch (error) {
     console.error("Error serving media asset:", error);

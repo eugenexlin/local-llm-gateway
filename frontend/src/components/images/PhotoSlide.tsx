@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
-import type { GalleryAsset } from "../../hooks/useImageApi";
+import { isVideoAsset, type GalleryAsset } from "../../hooks/useImageApi";
 import { getFittedImageSize } from "./imageTransformUtils";
 import PhotoInfoPanel from "./PhotoInfoPanel";
 
@@ -22,6 +22,8 @@ export interface ProgressivePhotoImgProps {
   viewportHeight?: number;
   /** Fill parent container 100% (used inside explicitly-sized hero containers). */
   fillContainer?: boolean;
+  /** Enables native controls & autoplay when this is the active slide for a video asset. */
+  interactiveVideo?: boolean;
   alt?: string;
   imgRef?: React.Ref<HTMLImageElement>;
   wrapperRef?: React.Ref<HTMLDivElement>;
@@ -41,6 +43,7 @@ export const ProgressivePhotoImg: React.FC<ProgressivePhotoImgProps> = ({
   viewportWidth = 0,
   viewportHeight = 0,
   fillContainer = false,
+  interactiveVideo = false,
   alt = "",
   imgRef,
   wrapperRef,
@@ -48,7 +51,8 @@ export const ProgressivePhotoImg: React.FC<ProgressivePhotoImgProps> = ({
   onDoubleClick,
   onMouseDown,
 }) => {
-  const hasThumb = Boolean(asset.thumbUrl && asset.thumbUrl !== asset.url);
+  const isVideo = isVideoAsset(asset);
+  const hasThumb = !isVideo && Boolean(asset.thumbUrl && asset.thumbUrl !== asset.url);
   const [fullLoaded, setFullLoaded] = useState(
     () => !hasThumb || loadedFullUrls.has(asset.url),
   );
@@ -93,6 +97,55 @@ export const ProgressivePhotoImg: React.FC<ProgressivePhotoImgProps> = ({
     viewportHeight > 0
       ? getFittedImageSize(asset.width, asset.height, viewportWidth, viewportHeight)
       : null;
+
+  if (isVideo) {
+    const stopEvt = (e: React.SyntheticEvent) => {
+      if (interactiveVideo) e.stopPropagation();
+    };
+    return (
+      <div
+        ref={wrapperRef}
+        onClick={stopEvt}
+        onDoubleClick={stopEvt}
+        onMouseDown={stopEvt}
+        onTouchStart={stopEvt}
+        onTouchMove={stopEvt}
+        onTouchEnd={stopEvt}
+        style={{
+          position: "relative",
+          width: fillContainer ? "100%" : fitted ? fitted.width : "100%",
+          height: fillContainer ? "100%" : fitted ? fitted.height : "100%",
+          maxWidth: "100%",
+          maxHeight: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          ...style,
+        }}
+      >
+        <video
+          key={`${asset.assetId}-${interactiveVideo ? "live" : "static"}`}
+          src={asset.url}
+          controls={interactiveVideo}
+          autoPlay={interactiveVideo}
+          muted={!interactiveVideo}
+          playsInline
+          preload={interactiveVideo ? "auto" : "metadata"}
+          style={{
+            width: "100%",
+            height: "100%",
+            maxWidth: "100%",
+            maxHeight: "100%",
+            objectFit: "contain",
+            display: "block",
+            backgroundColor: "#000",
+            pointerEvents: interactiveVideo ? "auto" : "none",
+          }}
+        />
+      </div>
+    );
+  }
 
   if (fillContainer || fitted) {
     return (

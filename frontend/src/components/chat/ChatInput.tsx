@@ -265,8 +265,6 @@ const ChatInput: React.FC<ChatInputProps> = (_props: ChatInputProps) => {
       sx={{
         ...sharedFrostGlassStyle,
         backdropFilter: "blur(12px)",
-        position: "sticky",
-        bottom: 0,
         borderRadius: "16px",
         display: "flex",
         flexDirection: "column",

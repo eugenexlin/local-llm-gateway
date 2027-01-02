@@ -291,7 +291,7 @@ const PhotoEditorPage: React.FC = () => {
     return (
       <Box sx={{ height: "100dvh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, p: 3 }}>
         <Alert severity="error">{assetError || "Image not found."}</Alert>
-        <Button variant="outlined" onClick={() => navigate("/images")}>
+        <Button variant="outlined" onClick={() => navigate("/gallery")}>
           Back to Gallery
         </Button>
       </Box>
@@ -350,8 +350,8 @@ const PhotoEditorPage: React.FC = () => {
         capabilities={capabilities}
         running={busy}
         onToolChange={handleToolChange}
-        onBack={() => navigate(`/images/view/${asset.assetId}`)}
-        onBackToGallery={() => navigate("/images")}
+        onBack={() => navigate(`/gallery/view/${asset.assetId}`)}
+        onBackToGallery={() => navigate("/gallery")}
       />
 
       {showingCanvas && (
@@ -411,9 +411,9 @@ const PhotoEditorPage: React.FC = () => {
           }}
           onEditFurther={(nextAsset) => {
             setActiveTool("erase");
-            navigate(`/images/edit/${nextAsset.assetId}`, { state: { asset: nextAsset } });
+            navigate(`/gallery/edit/${nextAsset.assetId}`, { state: { asset: nextAsset } });
           }}
-          onDone={(finalAsset) => navigate(`/images/view/${finalAsset.assetId}`)}
+          onDone={(finalAsset) => navigate(`/gallery/view/${finalAsset.assetId}`)}
         />
       ) : (
         <>
@@ -493,12 +493,12 @@ const PhotoEditorPage: React.FC = () => {
             onCancelRun={() => void handleCancel()}
             onRetryEdit={() => setResultAsset(null)}
             onAcceptAndContinue={(nextAsset) => {
-              navigate(`/images/edit/${nextAsset.assetId}`, { state: { asset: nextAsset } });
+              navigate(`/gallery/edit/${nextAsset.assetId}`, { state: { asset: nextAsset } });
             }}
             onDone={(finalAsset) => {
-              navigate(`/images/view/${finalAsset ? finalAsset.assetId : asset.assetId}`);
+              navigate(`/gallery/view/${finalAsset ? finalAsset.assetId : asset.assetId}`);
             }}
-            onClose={() => navigate(`/images/view/${asset.assetId}`)}
+            onClose={() => navigate(`/gallery/view/${asset.assetId}`)}
           />
         </>
       )}

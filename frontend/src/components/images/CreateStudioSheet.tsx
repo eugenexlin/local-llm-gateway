@@ -18,8 +18,10 @@ import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import BrushIcon from "@mui/icons-material/Brush";
 import CloseIcon from "@mui/icons-material/Close";
+import ImageIcon from "@mui/icons-material/Image";
 import InfoOutlined from "@mui/icons-material/InfoOutlined";
-import type { ImageModelCapabilities } from "../../types/metrics";
+import MovieIcon from "@mui/icons-material/Movie";
+import type { ImageModelCapabilities, ModelConfig } from "../../types/metrics";
 import {
   getModelCapabilityValidationError,
   getRequiredCapability,
@@ -35,11 +37,24 @@ import ModelCapabilityPills from "./ModelCapabilityPills";
 import ReferenceImagesSection from "./ReferenceImagesSection";
 import SizeSelectorControl from "./SizeSelectorControl";
 import { STUDIO_TOOLS, type EditSizeMode, type RefImageItem, type StudioToolId } from "./studioTools";
+import VideoTabContent, { type VideoDraftState } from "./VideoTabContent";
+
+export type GenerateSheetTab = "image" | "video";
 
 export interface CreateStudioSheetProps {
   open: boolean;
   isMobile: boolean;
   onClose: () => void;
+  activeTab: GenerateSheetTab;
+  onTabChange: (tab: GenerateSheetTab) => void;
+  videoModels: ModelConfig[];
+  videoForm: VideoDraftState;
+  onVideoFormChange: (patch: Partial<VideoDraftState>) => void;
+  videoGenerating: boolean;
+  videoError: string | null;
+  onPickVideoKeyframeFromGallery: (target: "start" | "end") => void;
+  onGenerateVideo: () => void;
+  onCancelVideo: () => void;
   imageModels: Array<{
     name: string;
     displayName?: string;
@@ -125,14 +140,39 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
   const isEffectiveRandom = !props.advanced || props.randomize;
   const effectiveCount = isEffectiveRandom ? props.batchCount : 1;
 
-  const toolIcon =
-    activeToolId === "inpaint" ? (
-      <BrushIcon color="primary" fontSize="small" />
-    ) : activeToolId === "edit" ? (
-      <AutoFixHighIcon color="primary" fontSize="small" />
-    ) : (
-      <AutoAwesomeIcon color="primary" fontSize="small" />
-    );
+  const isVideoTab = props.activeTab === "video";
+  const hasVideoModels = props.videoModels.length > 0;
+  const anyGenerating = props.generating || props.videoGenerating;
+  const activeJobKind: "image" | "video" = props.videoGenerating ? "video" : "image";
+  const activeTargetModel = props.videoGenerating ? props.videoForm.model : props.model;
+  const activeCancel = props.videoGenerating ? props.onCancelVideo : props.onCancel;
+
+  const canSubmitVideo =
+    !anyGenerating &&
+    Boolean(props.videoForm.model) &&
+    (props.videoForm.mode === "t2v"
+      ? props.videoForm.prompt.trim().length > 0
+      : props.videoForm.mode === "i2v"
+        ? Boolean(props.videoForm.startKeyframe)
+        : Boolean(props.videoForm.startKeyframe && props.videoForm.endKeyframe));
+
+  const toolIcon = isVideoTab ? (
+    <MovieIcon color="info" fontSize="small" />
+  ) : activeToolId === "inpaint" ? (
+    <BrushIcon color="primary" fontSize="small" />
+  ) : activeToolId === "edit" ? (
+    <AutoFixHighIcon color="primary" fontSize="small" />
+  ) : (
+    <AutoAwesomeIcon color="primary" fontSize="small" />
+  );
+
+  const headerTitle = isVideoTab
+    ? props.videoForm.mode === "i2v"
+      ? "Image to Video"
+      : props.videoForm.mode === "transition"
+        ? "Start -> End Video"
+        : "Generate Video"
+    : tool.title;
 
   return (
     <Drawer
@@ -185,7 +225,7 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
           {toolIcon}
           <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600 }}>
-            {tool.title}
+            {headerTitle}
           </Typography>
         </Box>
 
@@ -193,6 +233,73 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           <CloseIcon fontSize="small" />
         </IconButton>
       </Box>
+
+      {/* Top Image | Video Tab Switcher (shown whenever video models are available) */}
+      {hasVideoModels && (
+        <Box
+          sx={{
+            px: 2,
+            pt: 1.25,
+            pb: 0.75,
+            borderBottom: "1px solid",
+            borderColor: "divider",
+            flexShrink: 0,
+          }}
+        >
+          <Box
+            role="tablist"
+            aria-label="Media generation type"
+            sx={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              p: "3px",
+              borderRadius: "10px",
+              border: "1px solid",
+              borderColor: "divider",
+              bgcolor: "action.hover",
+            }}
+          >
+            {(
+              [
+                { id: "image", label: "Image", icon: <ImageIcon sx={{ fontSize: 16 }} /> },
+                { id: "video", label: "Video", icon: <MovieIcon sx={{ fontSize: 16 }} /> },
+              ] as const
+            ).map((t) => {
+              const active = props.activeTab === t.id;
+              return (
+                <Box
+                  key={t.id}
+                  component="button"
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => props.onTabChange(t.id)}
+                  sx={{
+                    height: 32,
+                    borderRadius: "8px",
+                    border: "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 0.75,
+                    bgcolor: active ? "background.paper" : "transparent",
+                    color: active ? "text.primary" : "text.secondary",
+                    boxShadow: active ? "0 1px 3px rgba(0,0,0,0.18)" : "none",
+                    cursor: "pointer",
+                    fontSize: "0.82rem",
+                    fontWeight: 600,
+                    fontFamily: "inherit",
+                    transition: "all 140ms ease",
+                  }}
+                >
+                  {t.icon}
+                  {t.label}
+                </Box>
+              );
+            })}
+          </Box>
+        </Box>
+      )}
 
       {/* Scrollable Form Body */}
       <Box
@@ -206,6 +313,19 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           gap: 2,
         }}
       >
+        {isVideoTab ? (
+          <VideoTabContent
+            form={props.videoForm}
+            onChange={props.onVideoFormChange}
+            videoModels={props.videoModels}
+            advanced={props.advanced}
+            onAdvancedChange={props.onAdvancedChange}
+            disabled={anyGenerating}
+            apiError={props.videoError}
+            onPickKeyframeFromGallery={props.onPickVideoKeyframeFromGallery}
+          />
+        ) : (
+          <>
         <ModeSegmentedToggle
           advanced={props.advanced}
           onChange={props.onAdvancedChange}
@@ -389,6 +509,8 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
             {props.apiError}
           </Typography>
         )}
+          </>
+        )}
       </Box>
 
       {/* Sticky Footer Action Bar (inherits Drawer Paper surface seamlessly) */}
@@ -405,21 +527,21 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
           flexShrink: 0,
         }}
       >
-        {props.generating && (
+        {anyGenerating && (
           <LiveJobStatusBanner
             status={props.flexStatus}
-            targetModel={props.model}
-            active={props.generating}
-            kind="image"
+            targetModel={activeTargetModel}
+            active={anyGenerating}
+            kind={activeJobKind}
             needsHotSwap={props.needsHotSwap}
             denoiseEtaSec={props.denoiseEtaSec}
             denoiseSecPerStep={props.denoiseSecPerStep}
-            onCancel={props.onCancel}
+            onCancel={activeCancel}
             cancelling={props.cancelling}
           />
         )}
 
-        {capabilityError && !props.generating && (
+        {!isVideoTab && capabilityError && !anyGenerating && (
           <Alert severity="warning" sx={{ py: 0.75, px: 1.25 }}>
             <Typography variant="caption" sx={{ display: "block", lineHeight: 1.4 }}>
               {capabilityError}
@@ -453,42 +575,63 @@ const CreateStudioSheet: React.FC<CreateStudioSheetProps> = (props) => {
         )}
 
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          <Button
-            variant="contained"
-            color="primary"
-            fullWidth
-            size="large"
-            startIcon={toolIcon}
-            disabled={
-              !props.imageModels.length ||
-              !props.prompt.trim() ||
-              props.generating ||
-              Boolean(capabilityError)
-            }
-            onClick={props.onGenerate}
-            sx={{ fontWeight: 600 }}
-          >
-            {props.generating
-              ? props.activeBatchProgress || "Generating..."
-              : effectiveCount > 1
-                ? `${tool.submitLabel} (${effectiveCount})`
-                : tool.submitLabel}
-          </Button>
+          {isVideoTab ? (
+            <Button
+              variant="contained"
+              color="info"
+              fullWidth
+              size="large"
+              startIcon={<MovieIcon />}
+              disabled={!canSubmitVideo}
+              onClick={props.onGenerateVideo}
+              sx={{ fontWeight: 600 }}
+            >
+              {props.videoGenerating
+                ? "Generating video..."
+                : props.generating
+                  ? "Image job active..."
+                  : "Generate Video"}
+            </Button>
+          ) : (
+            <Button
+              variant="contained"
+              color="primary"
+              fullWidth
+              size="large"
+              startIcon={toolIcon}
+              disabled={
+                !props.imageModels.length ||
+                !props.prompt.trim() ||
+                anyGenerating ||
+                Boolean(capabilityError)
+              }
+              onClick={props.onGenerate}
+              sx={{ fontWeight: 600 }}
+            >
+              {props.generating
+                ? props.activeBatchProgress || "Generating..."
+                : props.videoGenerating
+                  ? "Video job active..."
+                  : effectiveCount > 1
+                    ? `${tool.submitLabel} (${effectiveCount})`
+                    : tool.submitLabel}
+            </Button>
+          )}
 
-          {props.generating && (
+          {anyGenerating && (
             <Button
               color="error"
               variant="outlined"
               size="large"
               disabled={props.cancelling}
-              onClick={props.onCancel}
+              onClick={activeCancel}
               sx={{ flexShrink: 0 }}
             >
               {props.cancelling ? "..." : "Cancel"}
             </Button>
           )}
 
-          {!props.isFlexBackend && !props.generating && (
+          {!props.isFlexBackend && !anyGenerating && (
             <Tooltip title="Live progress unavailable; no Flex instance detected.">
               <Box sx={{ display: "inline-flex", opacity: 0.55 }}>
                 <InfoOutlined fontSize="small" />
