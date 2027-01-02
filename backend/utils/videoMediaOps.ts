@@ -25,6 +25,32 @@ export interface StitchVideoOptions {
   trimDuplicateFrames?: boolean;
 }
 
+function extractFfmpegError(stderr: string | undefined, fallback: string): string {
+  const raw = (stderr || "").trim();
+  if (!raw) return fallback;
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length > 0 &&
+        !l.startsWith("ffmpeg version") &&
+        !l.startsWith("built with") &&
+        !l.startsWith("configuration:") &&
+        !l.startsWith("lib") &&
+        !l.startsWith("Input #") &&
+        !l.startsWith("Metadata:") &&
+        !l.startsWith("Stream #") &&
+        !l.startsWith("Duration:") &&
+        !l.startsWith("major_brand") &&
+        !l.startsWith("minor_version") &&
+        !l.startsWith("compatible_brands") &&
+        !l.startsWith("encoder"),
+    );
+  const concise = lines.slice(-3).join(" | ").trim();
+  return concise || fallback;
+}
+
 function runProcess(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -33,7 +59,7 @@ function runProcess(cmd: string, args: string[]): Promise<string> {
       { windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
-          reject(new Error(stderr?.trim() || err.message));
+          reject(new Error(extractFfmpegError(stderr, err.message)));
         } else {
           resolve(stdout);
         }
@@ -161,9 +187,9 @@ export async function stitchVideoFiles(
   const trimDup = opts.trimDuplicateFrames !== false;
 
   const probes = await Promise.all(diskPaths.map((p) => probeVideoStream(p)));
-  const targetW = probes[0].width;
-  const targetH = probes[0].height;
-  const targetFps = Math.round(probes[0].fps) || 24;
+  const targetW = Math.max(2, Math.round(probes[0].width / 2) * 2);
+  const targetH = Math.max(2, Math.round(probes[0].height / 2) * 2);
+  const targetFps = Math.max(8, Math.min(60, Math.round(probes[0].fps) || 24));
   const includeAudio = !excludeAudio && probes.some((p) => p.hasAudio);
   const oneFrameSec = 1 / targetFps;
 
@@ -186,10 +212,11 @@ export async function stitchVideoFiles(
       effDurs.push(effDur);
 
       const vParts = [
-        `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`,
-        `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2`,
+        `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=lanczos`,
+        `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:color=black`,
         "setsar=1",
         `fps=${targetFps}`,
+        `settb=1/${targetFps}`,
         "format=yuv420p",
       ];
       if (trimStart > 0) {

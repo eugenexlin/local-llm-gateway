@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Alert,
   Box,
   Button,
   Checkbox,
@@ -428,6 +429,7 @@ export const TrimContinueDialog: React.FC<TrimContinueDialogProps> = ({
 export interface StitchClipsDialogProps {
   open: boolean;
   clipCount: number;
+  clipSizes?: Array<{ width: number | null; height: number | null }>;
   busy: boolean;
   onClose: () => void;
   onConfirm: (opts: {
@@ -440,6 +442,7 @@ export interface StitchClipsDialogProps {
 export const StitchClipsDialog: React.FC<StitchClipsDialogProps> = ({
   open,
   clipCount,
+  clipSizes,
   busy,
   onClose,
   onConfirm,
@@ -447,6 +450,21 @@ export const StitchClipsDialog: React.FC<StitchClipsDialogProps> = ({
   const [transition, setTransition] = useState<StitchTransitionMode>("cut");
   const [excludeAudio, setExcludeAudio] = useState(false);
   const [trimDuplicateFrames, setTrimDuplicateFrames] = useState(true);
+
+  const validSizes = (clipSizes ?? []).filter(
+    (s): s is { width: number; height: number } =>
+      typeof s.width === "number" && s.width > 0 && typeof s.height === "number" && s.height > 0,
+  );
+  const uniqueSizeLabels = Array.from(new Set(validSizes.map((s) => `${s.width}x${s.height}`)));
+  const hasMixedSizes = uniqueSizeLabels.length > 1;
+  const hasMixedAspects =
+    validSizes.length > 1 &&
+    validSizes.some((s) => {
+      const r0 = validSizes[0].width / validSizes[0].height;
+      const ri = s.width / s.height;
+      return Math.abs(ri - r0) / Math.max(r0, ri) > 0.05;
+    });
+  const baseLabel = validSizes[0] ? `${validSizes[0].width}x${validSizes[0].height}` : null;
 
   return (
     <Dialog
@@ -465,6 +483,14 @@ export const StitchClipsDialog: React.FC<StitchClipsDialogProps> = ({
         <Typography variant="caption" color="text.secondary">
           Clips are joined in chronological order (oldest to newest).
         </Typography>
+
+        {hasMixedSizes && baseLabel && (
+          <Alert severity={hasMixedAspects ? "warning" : "info"} sx={{ py: 0.5, fontSize: "0.75rem" }}>
+            {hasMixedAspects
+              ? `Mixed aspect ratios (${uniqueSizeLabels.join(", ")}) — clips will be scaled and letterboxed to ${baseLabel}.`
+              : `Mixed resolutions (${uniqueSizeLabels.join(", ")}) — clips will be resized to match ${baseLabel}.`}
+          </Alert>
+        )}
 
         <ToggleButtonGroup
           exclusive

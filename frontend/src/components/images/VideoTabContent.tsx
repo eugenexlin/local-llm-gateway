@@ -306,7 +306,14 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
     mDim = maxDim,
   ) => {
     if (!kf?.width || !kf?.height) return;
-    const matched = computeMatchedVideoDimensions(kf.width, kf.height, step, area, mDim);
+    const matched = computeMatchedVideoDimensions(
+      kf.width,
+      kf.height,
+      step,
+      area,
+      mDim,
+      Boolean(kf.fromVideo),
+    );
     onChange({ width: matched.width, height: matched.height, sizeMode: "match_ref" });
   };
 
@@ -324,7 +331,14 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
     const nextMax = checked ? 1536 : 1280;
     const nextArea = checked ? 1024 * 640 : 768 * 512;
     if (hasStartKf && form.sizeMode === "match_ref" && startW && startH) {
-      const matched = computeMatchedVideoDimensions(startW, startH, nextStep, nextArea, nextMax);
+      const matched = computeMatchedVideoDimensions(
+        startW,
+        startH,
+        nextStep,
+        nextArea,
+        nextMax,
+        Boolean(form.startKeyframe?.fromVideo),
+      );
       onChange({ twoStage: checked, width: matched.width, height: matched.height });
     } else {
       onChange({
@@ -596,7 +610,7 @@ const VideoTabContent: React.FC<VideoTabContentProps> = ({
             >
               {(
                 [
-                  { id: "match_ref", label: "Match Photo" },
+                  { id: "match_ref", label: form.startKeyframe?.fromVideo ? "Match Clip" : "Match Photo" },
                   { id: "custom", label: "Custom" },
                 ] as const
               ).map((opt) => {

@@ -15,6 +15,7 @@ export interface VideoAssetMetadata {
   fps?: number;
   duration_sec?: number;
   has_audio?: boolean;
+  two_stage?: boolean;
   steps?: number;
   guidance_scale?: number;
   seed?: number;
@@ -69,6 +70,7 @@ export interface KeyframeSelection {
   label: string;
   width?: number | null;
   height?: number | null;
+  fromVideo?: boolean;
 }
 
 export interface StartVideoJobPayload {

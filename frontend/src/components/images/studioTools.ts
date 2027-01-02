@@ -141,11 +141,18 @@ export function computeMatchedVideoDimensions(
   step: number = 32,
   targetArea: number = 768 * 512,
   maxDim: number = 1280,
+  preserveExactIfValid: boolean = false,
 ): { width: number; height: number } {
+  const minD = Math.max(256, step * 4);
+  if (preserveExactIfValid && srcW >= minD && srcH >= minD && srcW <= maxDim && srcH <= maxDim) {
+    return {
+      width: snapDimension(srcW, step, minD, maxDim),
+      height: snapDimension(srcH, step, minD, maxDim),
+    };
+  }
   const ratio = Math.max(0.25, Math.min(4.0, srcW / Math.max(1, srcH)));
   const rawW = Math.sqrt(targetArea * ratio);
   const rawH = Math.sqrt(targetArea / ratio);
-  const minD = Math.max(256, step * 4);
   return {
     width: snapDimension(rawW, step, minD, maxDim),
     height: snapDimension(rawH, step, minD, maxDim),

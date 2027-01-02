@@ -577,20 +577,24 @@ const ImageStudio: React.FC = () => {
     ) => {
       const m = videoAsset.metadata || {};
       setVideoForm((prev) => {
-        const step = prev.twoStage ? 64 : 32;
-        const area = prev.twoStage ? 1024 * 640 : 768 * 512;
-        const maxD = prev.twoStage ? 1536 : 1280;
+        const nextTwoStage =
+          typeof m.two_stage === "boolean" ? m.two_stage : prev.twoStage;
+        const step = nextTwoStage ? 64 : 32;
+        const area = nextTwoStage ? 1024 * 640 : 768 * 512;
+        const maxD = nextTwoStage ? 1536 : 1280;
         const matched = computeMatchedVideoDimensions(
           frame.width,
           frame.height,
           step,
           area,
           maxD,
+          true,
         );
         return {
           ...prev,
           mode: "i2v",
           sizeMode: "match_ref",
+          twoStage: nextTwoStage,
           width: matched.width,
           height: matched.height,
           prompt: typeof m.prompt === "string" ? m.prompt : prev.prompt,
@@ -602,6 +606,7 @@ const ImageStudio: React.FC = () => {
             label,
             width: frame.width,
             height: frame.height,
+            fromVideo: true,
           },
         };
       });
@@ -1406,6 +1411,13 @@ const ImageStudio: React.FC = () => {
       <StitchClipsDialog
         open={Boolean(stitchDialogClips && stitchDialogClips.length >= 2)}
         clipCount={stitchDialogClips?.length ?? 0}
+        clipSizes={
+          stitchDialogClips
+            ? [...stitchDialogClips]
+                .sort((a, b) => a.createdAt - b.createdAt)
+                .map((c) => ({ width: c.width, height: c.height }))
+            : undefined
+        }
         busy={stitchingVideos}
         onClose={() => setStitchDialogClips(null)}
         onConfirm={(opts) => void handleConfirmStitch(opts)}
