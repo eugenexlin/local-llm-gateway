@@ -59,6 +59,11 @@ function runProcess(cmd: string, args: string[]): Promise<string> {
       { windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") {
+            reject(new Error(`${cmd} is not installed on the gateway server (install ffmpeg in backend/Dockerfile or on the host).`));
+            return;
+          }
           reject(new Error(extractFfmpegError(stderr, err.message)));
         } else {
           resolve(stdout);
